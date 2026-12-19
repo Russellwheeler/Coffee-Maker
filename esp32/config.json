@@ -1,0 +1,16 @@
+{
+  "wifi_ssid": "YOUR WIFI NAME",
+  "wifi_password": "YOUR WIFI PASSWORD",
+  "tapo_ip": "192.168.1.50",
+  "tapo_email": "your Tapo account email",
+  "tapo_password": "your Tapo account password",
+  "alarm": "07:00",
+  "days": [1, 1, 1, 1, 1, 1, 1],
+  "brew_minutes": 20,
+  "ready_minutes": 10,
+  "lamp_minutes": 30,
+  "fade_seconds": 60,
+  "lamp_brightness": 100,
+  "swap_pot": false,
+  "swap_lamp": false
+}
