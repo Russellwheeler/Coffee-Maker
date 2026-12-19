@@ -1,0 +1,419 @@
+package uk.russ.coffeemaker
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.TimePickerDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+class MainActivity : Activity() {
+
+    private lateinit var store: Store
+    private lateinit var statusText: TextView
+    private lateinit var detailText: TextView
+    private lateinit var nextText: TextView
+    private lateinit var oneOffRow: LinearLayout
+    private lateinit var timesBox: LinearLayout
+    private lateinit var runButton: Button
+    private lateinit var warnBox: LinearLayout
+    private lateinit var lastText: TextView
+    private val ui = Handler(Looper.getMainLooper())
+
+    private val bg = Color.parseColor("#2B1D14")
+    private val card = Color.parseColor("#3E2C20")
+    private val cream = Color.parseColor("#F3E9DC")
+    private val muted = Color.parseColor("#BFA88F")
+    private val teak = Color.parseColor("#A0522D")
+    private val green = Color.parseColor("#3D8B5A")
+    private val red = Color.parseColor("#A8433A")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(this)
+        window.statusBarColor = bg
+        setContentView(buildUi())
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        if (!store.isSetUp()) showSettings()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Scheduler.reschedule(this)
+        renderSchedule()
+        refreshStatus()
+    }
+
+    // ---------------- UI ----------------
+
+    private fun buildUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            setPadding(dp(18), dp(22), dp(18), dp(28))
+        }
+
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(text("Coffee Maker", 28f, cream, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(smallButton("⚙ Setup") { showSettings() })
+        root.addView(header)
+
+        // Status card
+        val status = cardBox()
+        statusText = text("Pot: …", 22f, cream, bold = true)
+        detailText = text("", 14f, muted)
+        status.addView(statusText)
+        status.addView(detailText)
+        val row = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
+        row.addView(bigButton("Brew now", green) { act("Brewing") { Kettle.boil(this) } }, weight())
+        row.addView(space(dp(10)))
+        row.addView(bigButton("Off", red) { act("Off") { Kettle.off(this) } }, weight())
+        status.addView(row)
+        status.addView(smallButton("↻ Refresh") { refreshStatus() }.also {
+            (it.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(6)
+        })
+        root.addView(status)
+
+        warnBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(warnBox)
+
+        // Tea in …
+        val soon = cardBox()
+        soon.addView(text("Coffee in…", 18f, cream, bold = true))
+        val soonRow = LinearLayout(this).apply { setPadding(0, dp(8), 0, 0) }
+        listOf(10, 20, 30, 60).forEachIndexed { i, m ->
+            if (i > 0) soonRow.addView(space(dp(6)))
+            soonRow.addView(chip(if (m < 60) "$m min" else "1 hr") { setOneOff(m) }, weight())
+        }
+        soon.addView(soonRow)
+        soon.addView(smallButton("Pick a time today/tomorrow…") { pickOneOffTime() })
+        oneOffRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+        soon.addView(oneOffRow)
+        root.addView(soon)
+
+        // Daily coffee times
+        val daily = cardBox()
+        val dh = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        dh.addView(text("Daily coffee times", 18f, cream, bold = true), weight())
+        dh.addView(smallButton("+ Add") { addTeaTime() })
+        daily.addView(dh)
+        timesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        daily.addView(timesBox)
+        nextText = text("", 15f, cream).apply { setPadding(0, dp(10), 0, 0) }
+        daily.addView(nextText)
+        root.addView(daily)
+
+        // Run time
+        val run = cardBox()
+        run.addView(text("Power stays on for", 18f, cream, bold = true))
+        run.addView(text("The plug cuts the power itself after this, even if the phone is off.", 13f, muted))
+        runButton = chip("") { editRunMinutes() }
+        run.addView(runButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        root.addView(run)
+
+        lastText = text("", 13f, muted).apply { setPadding(dp(4), dp(10), dp(4), 0) }
+        root.addView(lastText)
+
+        return ScrollView(this).apply {
+            setBackgroundColor(bg)
+            isFillViewport = true
+            addView(root)
+        }
+    }
+
+    private fun renderSchedule() {
+        runButton.text = "${store.runMinutes} minutes  ✎"
+
+        // one-off
+        oneOffRow.removeAllViews()
+        val one = store.oneOffAt
+        if (one > System.currentTimeMillis()) {
+            oneOffRow.addView(text("Set for ${Scheduler.fmt(one)}", 16f, cream, bold = true), weight())
+            oneOffRow.addView(smallButton("Cancel") {
+                store.oneOffAt = 0
+                Scheduler.reschedule(this)
+                renderSchedule()
+            })
+        }
+
+        // daily list
+        timesBox.removeAllViews()
+        val times = store.teaTimes
+        if (times.isEmpty()) {
+            timesBox.addView(text("None yet – tap + Add.", 14f, muted).apply { setPadding(0, dp(8), 0, 0) })
+        }
+        times.forEachIndexed { i, t ->
+            val r = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(text(t.label(), 26f, if (t.enabled) cream else muted, bold = true).apply {
+                setOnClickListener { editTime(i) }
+            })
+            col.addView(text(t.daysLabel() + "  ✎", 14f, muted).apply { setOnClickListener { editDays(i) } })
+            r.addView(col, weight())
+            r.addView(Switch(this).apply {
+                isChecked = t.enabled
+                setOnCheckedChangeListener { _, on -> updateTime(i) { it.enabled = on } }
+            })
+            r.addView(smallButton("✕") {
+                AlertDialog.Builder(this).setMessage("Delete ${t.label()}?")
+                    .setPositiveButton("Delete") { _, _ ->
+                        store.teaTimes = store.teaTimes.also { it.removeAt(i) }
+                        Scheduler.reschedule(this); renderSchedule()
+                    }.setNegativeButton("Keep", null).show()
+            })
+            timesBox.addView(r)
+        }
+
+        val next = Scheduler.nextAt(this)
+        nextText.text = if (next != null) "Next coffee: ${Scheduler.fmt(next)}" else "No coffee scheduled"
+
+        // warnings
+        warnBox.removeAllViews()
+        if (!Scheduler.canExact(this)) {
+            val w = cardBox()
+            w.addView(text("Allow 'Alarms & reminders' so coffee is made on the dot.", 14f, cream))
+            w.addView(smallButton("Open setting") {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                }
+            })
+            warnBox.addView(w)
+        }
+
+        lastText.text = if (store.lastResult.isNotEmpty()) "Last scheduled run: ${store.lastResult}" else ""
+    }
+
+    // ---------------- actions ----------------
+
+    private fun act(label: String, block: () -> Unit) {
+        if (!store.isSetUp()) { showSettings(); return }
+        statusText.text = "$label…"
+        Thread {
+            val err = try { block(); null } catch (e: Exception) { e.message }
+            ui.post {
+                if (err != null) toast(err)
+                refreshStatus()
+            }
+        }.start()
+    }
+
+    private fun refreshStatus() {
+        if (!store.isSetUp()) {
+            statusText.text = "Not set up"
+            detailText.text = "Tap ⚙ Setup and enter the plug's IP address and your Tapo login."
+            return
+        }
+        detailText.text = "Checking…"
+        Thread {
+            val result = try {
+                val info = store.tapo().deviceInfo()
+                val on = info.optBoolean("device_on")
+                val remain = info.optInt("auto_off_remain_time", 0)
+                val auto = info.optString("auto_off_status") == "on"
+                val detail = if (on && auto && remain > 0) {
+                    "Power off in ${remain / 60} min ${remain % 60} s"
+                } else if (on) "On" else "Off"
+                Pair(if (on) "Pot: ON" else "Pot: off", detail)
+            } catch (e: Exception) {
+                Pair("Pot: ?", e.message ?: "Couldn't reach the plug")
+            }
+            ui.post {
+                statusText.text = result.first
+                statusText.setTextColor(if (result.first.endsWith("ON")) Color.parseColor("#8FE3A8") else cream)
+                detailText.text = result.second
+            }
+        }.start()
+    }
+
+    private fun setOneOff(minutes: Int) {
+        store.oneOffAt = System.currentTimeMillis() + minutes * 60_000L
+        Scheduler.reschedule(this)
+        renderSchedule()
+        toast("Coffee at ${Scheduler.fmt(store.oneOffAt)}")
+    }
+
+    private fun pickOneOffTime() {
+        val c = java.util.Calendar.getInstance()
+        TimePickerDialog(this, { _, h, m ->
+            val t = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, h); set(java.util.Calendar.MINUTE, m)
+                set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+                if (timeInMillis <= System.currentTimeMillis()) add(java.util.Calendar.DAY_OF_MONTH, 1)
+            }
+            store.oneOffAt = t.timeInMillis
+            Scheduler.reschedule(this); renderSchedule()
+            toast("Coffee at ${Scheduler.fmt(store.oneOffAt)}")
+        }, c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), true).show()
+    }
+
+    private fun addTeaTime() {
+        TimePickerDialog(this, { _, h, m ->
+            store.teaTimes = store.teaTimes.also { it.add(TeaTime(h, m)) }
+            Scheduler.reschedule(this); renderSchedule()
+        }, 7, 0, true).show()
+    }
+
+    private fun editTime(i: Int) {
+        val t = store.teaTimes[i]
+        TimePickerDialog(this, { _, h, m -> updateTime(i) { it.hour = h; it.minute = m } }, t.hour, t.minute, true).show()
+    }
+
+    private fun editDays(i: Int) {
+        val t = store.teaTimes[i]
+        val checked = BooleanArray(7) { t.days and (1 shl it) != 0 }
+        val names = arrayOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+        AlertDialog.Builder(this).setTitle("Which days?")
+            .setMultiChoiceItems(names, checked) { _, which, on -> checked[which] = on }
+            .setPositiveButton("OK") { _, _ ->
+                var d = 0
+                checked.forEachIndexed { k, on -> if (on) d = d or (1 shl k) }
+                updateTime(i) { it.days = d }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun updateTime(i: Int, change: (TeaTime) -> Unit) {
+        val list = store.teaTimes
+        if (i !in list.indices) return
+        change(list[i])
+        store.teaTimes = list
+        Scheduler.reschedule(this)
+        renderSchedule()
+    }
+
+    private fun editRunMinutes() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(store.runMinutes.toString())
+        }
+        AlertDialog.Builder(this).setTitle("Minutes of power each time")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val m = input.text.toString().toIntOrNull()
+                if (m != null) {
+                    store.runMinutes = m
+                    renderSchedule()
+                    // Update the plug's auto-off straight away so manual presses are covered too.
+                    Thread { try { store.tapo().setAutoOff(true, store.runMinutes) } catch (_: Exception) {} }.start()
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showSettings() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        fun field(hint: String, value: String, type: Int): EditText = EditText(this).apply {
+            this.hint = hint; setText(value); inputType = type
+        }
+        val ip = field("Plug IP address, e.g. 192.168.1.50", store.ip, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val email = field("Tapo account email", store.email, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val pw = field("Tapo account password", store.password, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        box.addView(text("Find the IP in the Tapo app: plug → ⚙ → Device info.", 13f, Color.GRAY))
+        box.addView(ip); box.addView(email); box.addView(pw)
+
+        val dlg = AlertDialog.Builder(this).setTitle("Tapo plug")
+            .setView(box)
+            .setPositiveButton("Save & test", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                store.ip = ip.text.toString()
+                store.email = email.text.toString()
+                store.password = pw.text.toString()
+                toast("Testing…")
+                Thread {
+                    val err = try {
+                        val t = store.tapo()
+                        t.deviceInfo()
+                        t.setAutoOff(true, store.runMinutes)
+                        null
+                    } catch (e: Exception) { e.message }
+                    ui.post {
+                        if (err == null) {
+                            toast("Connected to the plug ✓")
+                            dlg.dismiss()
+                            refreshStatus()
+                        } else {
+                            AlertDialog.Builder(this).setTitle("Couldn't connect").setMessage(err)
+                                .setPositiveButton("OK", null).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+        dlg.show()
+    }
+
+    // ---------------- little view helpers ----------------
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun weight() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    private fun space(w: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(w, 1) }
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    private fun text(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = s; textSize = size; setTextColor(color)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun cardBox() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(card, 14)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
+    }
+
+    private fun bigButton(label: String, color: Int, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 20f; setTextColor(Color.WHITE); isAllCaps = false
+        typeface = Typeface.DEFAULT_BOLD
+        background = rounded(color, 12)
+        minHeight = dp(64)
+        setOnClickListener { onClick() }
+    }
+
+    private fun chip(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 16f; setTextColor(cream); isAllCaps = false
+        background = rounded(teak, 10)
+        setOnClickListener { onClick() }
+    }
+
+    private fun smallButton(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 14f; setTextColor(cream); isAllCaps = false
+        setBackgroundColor(Color.TRANSPARENT)
+        layoutParams = LinearLayout.LayoutParams(-2, -2)
+        setOnClickListener { onClick() }
+    }
+}
