@@ -401,10 +401,14 @@ class MainActivity : Activity() {
                 val on = info.optBoolean("device_on")
                 val remain = info.optInt("auto_off_remain_time", 0)
                 val auto = info.optString("auto_off_status") == "on"
-                val detail = if (on && auto && remain > 0) {
+                val base = if (on && auto && remain > 0) {
                     "Power off in ${remain / 60} min ${remain % 60} s"
                 } else if (on) "On" else "Off"
-                Pair(if (on) "Pot: ON" else "Pot: off", detail)
+                val model = info.optString("model", "Tapo")
+                val power = try {
+                    store.tapo().powerWatts()?.let { "⚡ ${"%.0f".format(it)} W" } ?: "no power meter"
+                } catch (e: Exception) { "power: ${e.message}" }
+                Pair(if (on) "Pot: ON" else "Pot: off", "$base · $model · $power")
             } catch (e: Exception) {
                 Pair("Pot: ?", e.message ?: "Couldn't reach the plug")
             }
