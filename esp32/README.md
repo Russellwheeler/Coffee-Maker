@@ -9,6 +9,20 @@ The pot is powered through the Tapo plug, and the lamp is an LED inside the whit
 | **Lamp** | Lamp on | Lamp off | Fades on when the coffee is ready, then goes off after the set time |
 
 The plug always cuts the power itself after **Pot power on for** minutes.
+
+**Filled check:** an alarm brew only happens if the pot was confirmed filled since the last brew – by
+moving the POT switch to AUTO (as you would after filling it) or tapping **Yes, it's filled** on the
+phone's bedtime reminder. Turn it off on the web page if you don't want it.
+
+**Skip next:** from the phone app, skips just the next alarm.
+
+**Coffee ready:** with a Tapo P110/P115 (energy monitoring) the base watches the power: heating above
+200 W, then below 80 W = ready. If it heated for under 90 seconds the pot was probably empty, so the
+base switches it off and the phone warns you. With a P100/P105 it simply waits **Ready after** minutes.
+When ready, the lamp fades on (if its switch is on AUTO) and the phone says "Coffee's ready".
+
+**Phone app:** in the app's ⚙ settings, enter the base's IP address. The daily schedule then lives in
+the base, and the app shows the switch positions, lets you change the alarm, skip, and mark filled.
 At power-up the pot is never switched on, even if its switch is on MANUAL, and a missed alarm (more than 2 minutes late) is skipped.
 
 ## Wiring (low voltage only – no mains in the base)
