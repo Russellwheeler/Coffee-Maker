@@ -50,6 +50,10 @@ class MainActivity : Activity() {
     private lateinit var addButton: Button
     private lateinit var morningRow: LinearLayout
     private val autoRefresh = Runnable { refreshPower() }
+    private lateinit var costText: TextView
+    private var rateTxt = ""
+    private var brewTxt = ""
+    private var todayTxt = ""
     private var fastTicks = 0
     @Volatile private var polling = false
     private val ui = Handler(Looper.getMainLooper())
@@ -127,6 +131,8 @@ class MainActivity : Activity() {
         status.addView(st)
         detailText = text("", 13f, muted)
         status.addView(detailText)
+        costText = text("", 14f, Color.parseColor("#F6D9A8"), bold = true)
+        status.addView(costText)
         val row = LinearLayout(this).apply { setPadding(0, dp(8), 0, 0) }
         row.addView(bigButton("Brew now", green) { act("Brewing") { Kettle.boil(this) } }, weight())
         row.addView(space(dp(10)))
@@ -391,6 +397,30 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun pence(p: Double): String = if (p >= 100) "£" + "%.2f".format(p / 100) else "%.1fp".format(p)
+
+    /** Runs on a background thread after a full status read. */
+    private fun updateCosts(on: Boolean, watts: Double?, todayWh: Double?) {
+        val price = store.pricePence.toDouble()
+        rateTxt = if (on && watts != null) pence(watts / 1000.0 * price) + "/hr" else ""
+        if (todayWh == null) { brewTxt = ""; todayTxt = ""; ui.post { showCosts() }; return }
+        todayTxt = "today " + pence(todayWh / 1000.0 * price)
+        if (on) {
+            if (store.brewStartWh < 0 || store.brewStartWh > todayWh) store.brewStartWh = todayWh.toFloat()
+            val p = (todayWh - store.brewStartWh) / 1000.0 * price
+            store.lastBrewPence = p.toFloat()
+            brewTxt = "this brew " + pence(p)
+        } else {
+            store.brewStartWh = -1f
+            brewTxt = if (store.lastBrewPence >= 0) "last brew " + pence(store.lastBrewPence.toDouble()) else ""
+        }
+        ui.post { showCosts() }
+    }
+
+    private fun showCosts() {
+        costText.text = listOf(rateTxt, brewTxt, todayTxt).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+
     /** While the pot is on: just the watts, once a second (full status every 10 s). */
     private fun refreshPower() {
         if (isFinishing) return
@@ -400,7 +430,9 @@ class MainActivity : Activity() {
         Thread {
             val w = try { store.tapo().powerWatts() } catch (e: Exception) { null }
             polling = false
+            if (w != null) rateTxt = pence(w / 1000.0 * store.pricePence) + "/hr"
             ui.post {
+                showCosts()
                 if (w != null) {
                     val parts = detailText.text.toString().split(" · ").toMutableList()
                     val txt = "⚡ ${"%.0f".format(w)} W"
@@ -435,9 +467,12 @@ class MainActivity : Activity() {
                     "Power off in ${remain / 60} min ${remain % 60} s"
                 } else if (on) "On" else "Off"
                 val model = info.optString("model", "Tapo")
+                var watts: Double? = null
                 val power = try {
-                    store.tapo().powerWatts()?.let { "⚡ ${"%.0f".format(it)} W" } ?: "no power meter"
+                    watts = store.tapo().powerWatts()
+                    watts?.let { "⚡ ${"%.0f".format(it)} W" } ?: "no power meter"
                 } catch (e: Exception) { "power: ${e.message}" }
+                updateCosts(on, watts, try { store.tapo().todayWh() } catch (e: Exception) { null })
                 Pair(if (on) "Pot: ON" else "Pot: off", "$base · $model · $power")
             } catch (e: Exception) {
                 Pair("Pot: ?", e.message ?: "Couldn't reach the plug")
@@ -551,6 +586,9 @@ class MainActivity : Activity() {
             InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME)
         box.addView(text("Bedtime reminder", 13f, Color.GRAY))
         box.addView(remind)
+        box.addView(text("Electricity price (pence per kWh)", 13f, Color.GRAY))
+        val price = field("e.g. 26.32", store.pricePence.toString(), InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        box.addView(price)
         val ready = field("Coffee ready after (min)", store.readyMinutes.toString(), InputType.TYPE_CLASS_NUMBER)
         box.addView(text("Ready after (min) – used if the plug can't measure power", 13f, Color.GRAY))
         box.addView(ready)
@@ -572,6 +610,7 @@ class MainActivity : Activity() {
                     if (h != null && h in 0..23 && m in 0..59) store.remindAt = h * 60 + m
                 }
                 ready.text.toString().toIntOrNull()?.let { store.readyMinutes = it }
+                price.text.toString().trim().removeSuffix("p").toFloatOrNull()?.let { store.pricePence = it }
                 Scheduler.reschedule(this)
                 renderSchedule()
                 toast("Testing…")

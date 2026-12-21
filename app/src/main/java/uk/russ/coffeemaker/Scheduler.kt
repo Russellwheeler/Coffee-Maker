@@ -31,6 +31,7 @@ object Kettle {
         val t = s.tapo()
         t.setAutoOff(true, s.runMinutes)
         t.setOn(true)
+        try { t.todayWh()?.let { s.brewStartWh = it.toFloat() } } catch (_: Exception) { }
         s.watchStart = System.currentTimeMillis(); s.watchHeat = 0; s.watchLow = 0
         Scheduler.watchIn(ctx, 30)
     }

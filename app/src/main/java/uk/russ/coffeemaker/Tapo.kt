@@ -71,6 +71,14 @@ class Tapo(private val ip: String, email: String, password: String) {
         return null
     }
 
+    /** Energy used today in watt-hours, or null if the plug doesn't measure it. */
+    fun todayWh(): Double? = try {
+        val r = call("get_energy_usage", JSONObject())
+        if (r.has("today_energy")) r.getDouble("today_energy") else null
+    } catch (e: TapoException) {
+        if (e.message?.contains("refused") == true) null else throw e
+    }
+
     fun autoOffConfig(): JSONObject = call("get_auto_off_config", JSONObject().put("start_index", 0))
 
     // ---------- protocol ----------

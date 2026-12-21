@@ -131,6 +131,21 @@ class Store(context: Context) {
         get() = p.getLong("nbrew", 0L)
         set(v) = p.edit().putLong("nbrew", v).apply()
 
+    /** Electricity price in pence per kWh. */
+    var pricePence: Float
+        get() = p.getFloat("price", 26.32f)
+        set(v) = p.edit().putFloat("price", v.coerceIn(1f, 200f)).apply()
+
+    /** Plug's "today" energy (Wh) when the current brew started, -1 = not recorded yet. */
+    var brewStartWh: Float
+        get() = p.getFloat("bwh", -1f)
+        set(v) = p.edit().putFloat("bwh", v).apply()
+
+    /** Cost of the last finished brew in pence, -1 = none. */
+    var lastBrewPence: Float
+        get() = p.getFloat("lastp", -1f)
+        set(v) = p.edit().putFloat("lastp", v).apply()
+
     fun isSetUp() = ip.isNotEmpty() && email.isNotEmpty() && password.isNotEmpty()
 
     fun tapo() = Tapo(ip, email, password)
