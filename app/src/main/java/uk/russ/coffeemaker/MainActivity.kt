@@ -51,6 +51,17 @@ class MainActivity : Activity() {
     private lateinit var morningRow: LinearLayout
     private val autoRefresh = Runnable { refreshPower() }
     private lateinit var costText: TextView
+    private lateinit var switchPanel: LinearLayout
+    private val baseTick = object : Runnable {
+        override fun run() {
+            if (isFinishing || !store.hasBase()) return
+            Thread {
+                val st = try { Base(store.baseAddr).status() } catch (e: Exception) { null }
+                ui.post { updateSwitches(st, reachable = st != null) }
+            }.start()
+            ui.postDelayed(this, 4000)
+        }
+    }
     private var rateTxt = ""
     private var brewTxt = ""
     private var todayTxt = ""
@@ -81,6 +92,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         ui.removeCallbacks(autoRefresh)
+        ui.removeCallbacks(baseTick)
         super.onPause()
     }
 
@@ -89,6 +101,8 @@ class MainActivity : Activity() {
         Scheduler.reschedule(this)
         renderSchedule()
         refreshStatus()
+        ui.removeCallbacks(baseTick)
+        if (store.hasBase()) ui.post(baseTick) else updateSwitches(null, reachable = false)
     }
 
     // ---------------- UI ----------------
@@ -181,6 +195,19 @@ class MainActivity : Activity() {
         rr.addView(runButton)
         run.addView(rr)
         root.addView(run)
+
+        // The original switch plate, read live from the base
+        switchPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#3A3A40"), Color.parseColor("#1E1E22"))
+            ).apply { cornerRadius = dp(14).toFloat(); setStroke(dp(3), Color.parseColor("#8A3A1A")) }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+        }
+        root.addView(switchPanel)
+        updateSwitches(null, reachable = false)
 
         lastText = text("", 12f, muted).apply { setPadding(dp(4), dp(6), dp(4), 0) }
         root.addView(lastText)
@@ -295,12 +322,61 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Draws the two rockers: POT and LAMP, each MANUAL / OFF / AUTO, with the live position lit. */
+    private fun updateSwitches(st: org.json.JSONObject?, reachable: Boolean) {
+        switchPanel.removeAllViews()
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(text("SWITCHES", 12f, Color.parseColor("#BDBDC4"), bold = true).apply { letterSpacing = 0.2f }, weight())
+        val note = when {
+            !store.hasBase() -> "base not set up"
+            !reachable -> "base not reachable"
+            st?.optBoolean("lamp_on") == true -> "💡 lamp on"
+            else -> "live"
+        }
+        head.addView(text(note, 12f, if (reachable) Color.parseColor("#8FE3A8") else Color.parseColor("#9A9AA2")))
+        switchPanel.addView(head)
+
+        val row = LinearLayout(this).apply { setPadding(0, dp(6), 0, 0) }
+        row.addView(rocker("POT", if (reachable) st?.optString("pot_switch") else null), weight())
+        row.addView(space(dp(12)))
+        row.addView(rocker("LAMP", if (reachable) st?.optString("lamp_switch") else null), weight())
+        switchPanel.addView(row)
+    }
+
+    private fun rocker(name: String, state: String?): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(name, 13f, Color.parseColor("#EDE6D8"), bold = true).apply { gravity = Gravity.CENTER_HORIZONTAL },
+            LinearLayout.LayoutParams(-1, -2))
+        val plate = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = rounded(Color.parseColor("#101012"), 8)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        for (pos in listOf("MANUAL", "OFF", "AUTO")) {
+            val lit = state == pos
+            val colour = when (pos) { "MANUAL" -> Color.parseColor("#E8A866"); "AUTO" -> Color.parseColor("#3D8B5A"); else -> Color.parseColor("#9C9486") }
+            plate.addView(TextView(this).apply {
+                text = pos
+                textSize = 11f
+                gravity = Gravity.CENTER
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (lit) Color.WHITE else Color.parseColor("#6E6E76"))
+                background = if (lit) rounded(colour, 6) else null
+                setPadding(0, dp(8), 0, dp(8))
+            }, weight())
+        }
+        col.addView(plate, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        return col
+    }
+
     private fun baseUnreachable() {
+        updateSwitches(null, reachable = false)
         timesBox.removeAllViews(); morningRow.removeAllViews()
         nextText.text = "Can't reach the base at ${store.baseAddr}"
     }
 
     private fun showBase(st: org.json.JSONObject) {
+        updateSwitches(st, reachable = true)
         timesBox.removeAllViews(); morningRow.removeAllViews()
         val alarm = st.optString("alarm", "07:00")
         val days = Base.days(st)

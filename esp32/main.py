@@ -376,6 +376,7 @@ def status():
         "time": hhmm(now) if time_ok else None,
         "pot_switch": pot_sw.state,
         "lamp_switch": lamp_sw.state,
+        "lamp_on": lamp.target > 0,
         "alarm": cfg["alarm"],
         "days": cfg["days"],
         "next": next_alarm_text(),
