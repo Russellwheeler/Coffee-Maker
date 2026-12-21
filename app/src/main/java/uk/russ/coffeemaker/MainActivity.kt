@@ -49,7 +49,9 @@ class MainActivity : Activity() {
     private lateinit var dailyTitle: TextView
     private lateinit var addButton: Button
     private lateinit var morningRow: LinearLayout
-    private val autoRefresh = Runnable { refreshStatus() }
+    private val autoRefresh = Runnable { refreshPower() }
+    private var fastTicks = 0
+    @Volatile private var polling = false
     private val ui = Handler(Looper.getMainLooper())
 
     private val bg = Color.parseColor("#2B1D14")
@@ -389,6 +391,28 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** While the pot is on: just the watts, once a second (full status every 10 s). */
+    private fun refreshPower() {
+        if (isFinishing) return
+        if (++fastTicks >= 10) { refreshStatus(); return }
+        if (polling) { ui.postDelayed(autoRefresh, 1000); return }
+        polling = true
+        Thread {
+            val w = try { store.tapo().powerWatts() } catch (e: Exception) { null }
+            polling = false
+            ui.post {
+                if (w != null) {
+                    val parts = detailText.text.toString().split(" · ").toMutableList()
+                    val txt = "⚡ ${"%.0f".format(w)} W"
+                    if (parts.isNotEmpty() && parts.last().startsWith("⚡")) parts[parts.size - 1] = txt else parts.add(txt)
+                    detailText.text = parts.joinToString(" · ")
+                }
+                ui.removeCallbacks(autoRefresh)
+                ui.postDelayed(autoRefresh, 1000)
+            }
+        }.start()
+    }
+
     private fun refreshStatus() {
         if (!store.isSetUp() && store.hasBase()) {
             statusText.text = "Pot"
@@ -422,7 +446,7 @@ class MainActivity : Activity() {
                 statusText.text = result.first
                 showOn(result.first.endsWith("ON"))
                 ui.removeCallbacks(autoRefresh)
-                if (result.first.endsWith("ON") && !isFinishing) ui.postDelayed(autoRefresh, 5000)
+                if (result.first.endsWith("ON") && !isFinishing) { fastTicks = 0; ui.postDelayed(autoRefresh, 1000) }
                 if (result.first == "Pot: ?") statusText.text = "Can't reach the plug"
                 detailText.text = result.second
             }

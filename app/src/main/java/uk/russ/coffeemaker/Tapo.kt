@@ -30,6 +30,7 @@ class Tapo(private val ip: String, email: String, password: String) {
         val iv: ByteArray,
         var seq: Int,
         val sig: ByteArray,
+        val born: Long = System.currentTimeMillis(),
     )
 
     // ---------- public calls ----------
@@ -56,9 +57,17 @@ class Tapo(private val ip: String, email: String, password: String) {
         } catch (e: TapoException) {
             if (e.message?.contains("refused") == true) null else throw e
         }
-        tryCall("get_emeter_data")?.let { if (it.has("power_mw")) return it.getDouble("power_mw") / 1000.0 }
-        tryCall("get_current_power")?.let { if (it.has("current_power")) return it.getDouble("current_power") }
-        tryCall("get_energy_usage")?.let { if (it.has("current_power")) return it.getDouble("current_power") / 1000.0 }
+        val methods = POWER_METHOD[ip]?.let { listOf(it) }
+            ?: listOf("get_emeter_data", "get_current_power", "get_energy_usage")
+        for (m in methods) {
+            val r = tryCall(m) ?: continue
+            val w = when (m) {
+                "get_emeter_data" -> if (r.has("power_mw")) r.getDouble("power_mw") / 1000.0 else null
+                "get_current_power" -> if (r.has("current_power")) r.getDouble("current_power") else null
+                else -> if (r.has("current_power")) r.getDouble("current_power") / 1000.0 else null
+            }
+            if (w != null) { POWER_METHOD[ip] = m; return w }
+        }
         return null
     }
 
@@ -66,8 +75,29 @@ class Tapo(private val ip: String, email: String, password: String) {
 
     // ---------- protocol ----------
 
-    private fun call(method: String, params: JSONObject): JSONObject {
-        val s = handshake()
+    private val cacheKey = ip + ":" + authHash.joinToString("") { "%02x".format(it) }
+
+    private fun call(method: String, params: JSONObject): JSONObject = synchronized(LOCK) {
+        val cached = SESSIONS[cacheKey]
+        if (cached != null && System.currentTimeMillis() - cached.born < 20 * 60_000L) {
+            try {
+                return callWith(cached, method, params)
+            } catch (e: Exception) {
+                if (e is TapoException && e.message?.contains("refused") == true) throw e   // a real answer, not a stale session
+                SESSIONS.remove(cacheKey)
+            }
+        }
+        val fresh = handshake()
+        SESSIONS[cacheKey] = fresh
+        try {
+            return callWith(fresh, method, params)
+        } catch (e: TapoException) {
+            if (e.message?.contains("refused") != true) SESSIONS.remove(cacheKey)
+            throw e
+        }
+    }
+
+    private fun callWith(s: Session, method: String, params: JSONObject): JSONObject {
         val req = JSONObject()
             .put("method", method)
             .put("params", params)
@@ -143,6 +173,9 @@ class Tapo(private val ip: String, email: String, password: String) {
     }
 
     companion object {
+        private val LOCK = Any()
+        private val SESSIONS = HashMap<String, Session>()
+        private val POWER_METHOD = HashMap<String, String>()
         private val TERMINAL_UUID = UUID.randomUUID().toString()
         private fun sha256(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b)
         private fun sha1(b: ByteArray) = MessageDigest.getInstance("SHA-1").digest(b)
