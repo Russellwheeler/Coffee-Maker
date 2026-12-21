@@ -550,6 +550,12 @@ class MainActivity : Activity() {
                     watts?.let { "⚡ ${"%.0f".format(it)} W" } ?: "no power meter"
                 } catch (e: Exception) { "power: ${e.message}" }
                 updateCosts(on, watts, try { store.tapo().todayWh() } catch (e: Exception) { null })
+                val wParts = mutableListOf<String>()
+                if (on) {
+                    watts?.let { wParts.add("${it.toInt()} W") }
+                    if (auto && remain > 0) wParts.add("off in ${(remain + 59) / 60} min")
+                }
+                CoffeeWidget.remember(applicationContext, on, wParts.joinToString(" · "))
                 Pair(if (on) "Pot: ON" else "Pot: off", "$base · $model · $power")
             } catch (e: Exception) {
                 Pair("Pot: ?", e.message ?: "Couldn't reach the plug")

@@ -146,6 +146,14 @@ class Store(context: Context) {
         get() = p.getFloat("lastp", -1f)
         set(v) = p.edit().putFloat("lastp", v).apply()
 
+    /** Last known plug state, for the widget. */
+    var lastOn: Boolean
+        get() = p.getBoolean("lon", false)
+        set(v) = p.edit().putBoolean("lon", v).apply()
+    var lastDetail: String
+        get() = p.getString("ldet", "") ?: ""
+        set(v) = p.edit().putString("ldet", v).apply()
+
     fun isSetUp() = ip.isNotEmpty() && email.isNotEmpty() && password.isNotEmpty()
 
     fun tapo() = Tapo(ip, email, password)

@@ -298,6 +298,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 Store(ctx).lastResult = "Error: ${e.message}"
             } finally {
                 if (intent.action != Scheduler.ACTION_WATCH) Scheduler.reschedule(ctx)
+                try { CoffeeWidget.updateFromPlug(ctx) } catch (_: Exception) { }
                 result.finish()
             }
         }.start()
@@ -327,12 +328,14 @@ class ActionReceiver : BroadcastReceiver() {
                     }
                     ACTION_BREW -> Kettle.boil(ctx)
                     ACTION_OFF -> Kettle.off(ctx)
+                    ACTION_WIDGET_TICK -> { }
                 }
             } catch (e: Exception) {
                 Notify.post(ctx, Notify.ID_INFO, "Coffee Maker", e.message ?: "Something went wrong")
             } finally {
-                Scheduler.reschedule(ctx)
-                CoffeeWidget.refreshAll(ctx)
+                if (intent.action != ACTION_WIDGET_TICK) Scheduler.reschedule(ctx)
+                if (intent.action == ACTION_BREW) Thread.sleep(1500)   // let the plug settle
+                CoffeeWidget.updateFromPlug(ctx)
                 result.finish()
             }
         }.start()
@@ -343,6 +346,7 @@ class ActionReceiver : BroadcastReceiver() {
         const val ACTION_SKIP = "uk.russ.coffeemaker.SKIP"
         const val ACTION_BREW = "uk.russ.coffeemaker.BREW_NOW"
         const val ACTION_OFF = "uk.russ.coffeemaker.OFF_NOW"
+        const val ACTION_WIDGET_TICK = "uk.russ.coffeemaker.WIDGET_TICK"
 
         fun pending(ctx: Context, action: String, code: Int): PendingIntent =
             PendingIntent.getBroadcast(

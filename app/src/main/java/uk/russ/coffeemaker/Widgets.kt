@@ -11,10 +11,14 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.RemoteViews
 
-/** Home-screen widget: icon, next coffee, Brew and Off buttons. */
+/** Home-screen widget: icon, pot state, Brew and Off buttons. Turns copper while brewing. */
 class CoffeeWidget : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
         ids.forEach { mgr.updateAppWidget(it, views(ctx)) }
+        val result = goAsync()
+        Thread {
+            try { updateFromPlug(ctx.applicationContext) } finally { result.finish() }
+        }.start()
     }
 
     companion object {
@@ -26,14 +30,18 @@ class CoffeeWidget : AppWidgetProvider() {
             v.setOnClickPendingIntent(R.id.widget_icon, open)
             val s = Store(ctx)
             val next = Scheduler.nextAt(ctx)
-            v.setTextViewText(
-                R.id.widget_status,
-                when {
-                    next != null -> "Next: ${Scheduler.fmt(next)}"
-                    s.hasBase() -> "Schedule on the base"
-                    else -> "Tap Brew for coffee"
+            val status = if (s.lastOn) {
+                "☕ Brewing" + if (s.lastDetail.isNotEmpty()) " · ${s.lastDetail}" else ""
+            } else {
+                "Off" + when {
+                    next != null -> " · next ${Scheduler.fmt(next)}"
+                    s.hasBase() -> " · schedule on base"
+                    else -> ""
                 }
-            )
+            }
+            v.setTextViewText(R.id.widget_status, status)
+            v.setTextColor(R.id.widget_status, if (s.lastOn) 0xFFFFF1DC.toInt() else 0xFFE8A866.toInt())
+            v.setInt(R.id.widget_root, "setBackgroundResource", if (s.lastOn) R.drawable.widget_bg_on else R.drawable.widget_bg)
             return v
         }
 
@@ -41,6 +49,43 @@ class CoffeeWidget : AppWidgetProvider() {
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, CoffeeWidget::class.java))
             if (ids.isNotEmpty()) mgr.updateAppWidget(ids, views(ctx))
+        }
+
+        /** Saves what the app already knows about the plug and redraws the widget. */
+        fun remember(ctx: Context, on: Boolean, detail: String) {
+            val s = Store(ctx)
+            s.lastOn = on; s.lastDetail = detail
+            refreshAll(ctx)
+            if (on) scheduleTick(ctx)
+        }
+
+        /** Network: asks the plug, then redraws. Call from a background thread. */
+        fun updateFromPlug(ctx: Context) {
+            val s = Store(ctx)
+            if (!s.isSetUp()) { refreshAll(ctx); return }
+            try {
+                val t = s.tapo()
+                val info = t.deviceInfo()
+                val on = info.optBoolean("device_on")
+                val parts = mutableListOf<String>()
+                if (on) {
+                    try { t.powerWatts()?.let { parts.add("${it.toInt()} W") } } catch (_: Exception) { }
+                    val remain = info.optInt("auto_off_remain_time", 0)
+                    if (info.optString("auto_off_status") == "on" && remain > 0) parts.add("off in ${(remain + 59) / 60} min")
+                }
+                remember(ctx, on, parts.joinToString(" · "))
+            } catch (e: Exception) {
+                refreshAll(ctx)
+            }
+        }
+
+        /** While brewing, refresh about once a minute (only while the phone is awake). */
+        fun scheduleTick(ctx: Context) {
+            val mgr = AppWidgetManager.getInstance(ctx)
+            if (mgr.getAppWidgetIds(ComponentName(ctx, CoffeeWidget::class.java)).isEmpty()) return
+            val am = ctx.getSystemService(android.app.AlarmManager::class.java)
+            am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 60_000,
+                ActionReceiver.pending(ctx, ActionReceiver.ACTION_WIDGET_TICK, 23))
         }
     }
 }
@@ -64,7 +109,7 @@ class CoffeeTile : TileService() {
             } catch (e: Exception) {
                 show(isOn(), "Can't reach")
             }
-            CoffeeWidget.refreshAll(applicationContext)
+            CoffeeWidget.updateFromPlug(applicationContext)
         }.start()
     }
 
