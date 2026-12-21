@@ -46,6 +46,9 @@ class MainActivity : Activity() {
     private lateinit var statusCard: LinearLayout
     private lateinit var subtitle: TextView
     private var pulse: ObjectAnimator? = null
+    private lateinit var dailyTitle: TextView
+    private lateinit var addButton: Button
+    private lateinit var morningRow: LinearLayout
     private val ui = Handler(Looper.getMainLooper())
 
     private val bg = Color.parseColor("#2B1D14")
@@ -112,7 +115,7 @@ class MainActivity : Activity() {
         val st = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         statusText = text("Pot: …", 20f, cream, bold = true)
         st.addView(statusText, weight())
-        st.addView(smallButton("↻") { refreshStatus() })
+        st.addView(smallButton("↻") { refreshStatus(); renderSchedule() })
         status.addView(st)
         detailText = text("", 13f, muted)
         status.addView(detailText)
@@ -143,13 +146,17 @@ class MainActivity : Activity() {
         // Daily coffee times
         val daily = cardBox()
         val dh = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        dh.addView(text("Daily coffee", 16f, cream, bold = true), weight())
-        dh.addView(smallButton("+ Add") { addTeaTime() })
+        dailyTitle = text("Daily coffee", 16f, cream, bold = true)
+        dh.addView(dailyTitle, weight())
+        addButton = smallButton("+ Add") { addTeaTime() }
+        dh.addView(addButton)
         daily.addView(dh)
         nextText = text("", 13f, muted)
         daily.addView(nextText)
         timesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         daily.addView(timesBox)
+        morningRow = LinearLayout(this).apply { setPadding(0, dp(6), 0, 0) }
+        daily.addView(morningRow)
         root.addView(daily)
 
         // Run time – one line
@@ -186,6 +193,12 @@ class MainActivity : Activity() {
             })
         }
 
+        renderWarnings()
+        CoffeeWidget.refreshAll(this)
+        if (store.hasBase()) { renderBase(); return }
+        dailyTitle.text = "Daily coffee"
+        addButton.visibility = View.VISIBLE
+
         // daily list – one compact line each
         timesBox.removeAllViews()
         val times = store.teaTimes
@@ -214,13 +227,35 @@ class MainActivity : Activity() {
         }
 
         val next = Scheduler.nextAt(this)
+        val nextDaily = Scheduler.nextDaily(this)
+        val skipped = nextDaily != null && Scheduler.same(store.skipFor, nextDaily)
         nextText.text = when {
-            next != null -> "Next: ${Scheduler.fmt(next)}"
+            next != null -> "Next: ${Scheduler.fmt(next)}" + if (skipped && next == nextDaily) " (skipped)" else ""
             times.isEmpty() -> "None yet – tap + Add"
             else -> "Nothing scheduled"
         }
 
-        // warnings
+        // Skip / filled for the next daily coffee
+        morningRow.removeAllViews()
+        if (nextDaily != null) {
+            val armed = Scheduler.same(store.armedFor, nextDaily)
+            morningRow.addView(toggleChip(if (skipped) "Skipping ✓" else "Skip next", skipped) {
+                store.skipFor = if (skipped) 0 else nextDaily
+                Scheduler.reschedule(this); renderSchedule()
+            }, weight())
+            if (store.fillCheck) {
+                morningRow.addView(space(dp(8)))
+                morningRow.addView(toggleChip(if (armed) "Filled ✓" else "Mark filled", armed) {
+                    store.armedFor = if (armed) 0 else nextDaily
+                    renderSchedule()
+                }, weight())
+            }
+        }
+
+        lastText.text = if (store.lastResult.isNotEmpty()) "Last scheduled run: ${store.lastResult}" else ""
+    }
+
+    private fun renderWarnings() {
         warnBox.removeAllViews()
         if (!Scheduler.canExact(this)) {
             val w = cardBox()
@@ -232,25 +267,128 @@ class MainActivity : Activity() {
             })
             warnBox.addView(w)
         }
+    }
 
-        lastText.text = if (store.lastResult.isNotEmpty()) "Last scheduled run: ${store.lastResult}" else ""
+    // ---------------- base (ESP32) mode ----------------
+
+    private fun renderBase() {
+        dailyTitle.text = "Daily coffee · base"
+        addButton.visibility = View.GONE
+        if (timesBox.childCount == 0) nextText.text = "Asking the base…"
+        Thread {
+            val st = try { Base(store.baseAddr).status() } catch (e: Exception) { null }
+            ui.post { if (st == null) baseUnreachable() else showBase(st) }
+        }.start()
+    }
+
+    private fun baseUnreachable() {
+        timesBox.removeAllViews(); morningRow.removeAllViews()
+        nextText.text = "Can't reach the base at ${store.baseAddr}"
+    }
+
+    private fun showBase(st: org.json.JSONObject) {
+        timesBox.removeAllViews(); morningRow.removeAllViews()
+        val alarm = st.optString("alarm", "07:00")
+        val days = Base.days(st)
+        val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        r.addView(text(alarm, 28f, cream, bold = true).apply {
+            setPadding(0, 0, dp(12), 0)
+            setOnClickListener { editBaseAlarm(alarm, days) }
+        })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(TeaTime(0, 0, daysMask(days)).daysLabel() + " ✎", 13f, muted).apply {
+            setOnClickListener { editBaseDays(alarm, days) }
+        })
+        col.addView(text("Pot switch ${st.optString("pot_switch")} · Lamp ${st.optString("lamp_switch")}", 13f,
+            if (st.optString("pot_switch") == "AUTO") Color.parseColor("#8FE3A8") else Color.parseColor("#E8A866")))
+        r.addView(col, weight())
+        timesBox.addView(r)
+
+        val skip = st.optBoolean("skip_next")
+        nextText.text = "Next: " + st.optString("next")
+        morningRow.addView(toggleChip(if (skip) "Skipping ✓" else "Skip next", skip) {
+            baseSet(org.json.JSONObject().put("skip_next", !skip))
+        }, weight())
+        if (st.optBoolean("require_fill")) {
+            val armed = st.optBoolean("armed")
+            morningRow.addView(space(dp(8)))
+            morningRow.addView(toggleChip(if (armed) "Filled ✓" else "Mark filled", armed) {
+                baseSet(org.json.JSONObject().put("armed", !armed))
+            }, weight())
+        }
+
+        val b = st.optJSONObject("brew")
+        val phase = b?.optString("phase") ?: "idle"
+        val watts = b?.optDouble("watts", Double.NaN) ?: Double.NaN
+        lastText.text = when (phase) {
+            "brewing" -> "Base: brewing for ${b!!.optLong("started_s_ago") / 60} min" +
+                    if (!watts.isNaN()) " · ${watts.toInt()} W" else ""
+            "ready" -> "Base: coffee ready ${b!!.optLong("ready_s_ago") / 60} min ago ☕"
+            "empty" -> "Base: ⚠ switched off – pot may have been empty"
+            else -> st.optJSONArray("log")?.optString(0)?.let { "Base: $it" } ?: ""
+        }
+        // keep watching for the base's next brew so the phone can say when it's ready
+        val inS = st.optLong("next_in_s", -1)
+        if (inS in 0L..(24L * 3600)) Scheduler.watchAt(this, System.currentTimeMillis() + (inS + 45) * 1000L)
+    }
+
+    private fun daysMask(d: BooleanArray): Int {
+        var m = 0
+        d.forEachIndexed { i, on -> if (on) m = m or (1 shl i) }
+        return m
+    }
+
+    private fun baseSet(values: org.json.JSONObject) {
+        Thread {
+            val st = try { Base(store.baseAddr).set(values) } catch (e: Exception) { null }
+            ui.post { if (st == null) toast("Couldn't reach the base") else showBase(st) }
+        }.start()
+    }
+
+    private fun saveBaseSchedule(alarm: String, days: BooleanArray) {
+        Thread {
+            val st = try { Base(store.baseAddr).setSchedule(alarm, days) } catch (e: Exception) { null }
+            ui.post { if (st == null) toast("Couldn't reach the base") else showBase(st) }
+        }.start()
+    }
+
+    private fun editBaseAlarm(alarm: String, days: BooleanArray) {
+        val (h, m) = alarm.split(":").map { it.toIntOrNull() ?: 0 }.let { Pair(it[0], it.getOrElse(1) { 0 }) }
+        TimePickerDialog(this, { _, hh, mm ->
+            saveBaseSchedule(String.format(java.util.Locale.UK, "%02d:%02d", hh, mm), days)
+        }, h, m, true).show()
+    }
+
+    private fun editBaseDays(alarm: String, days: BooleanArray) {
+        val checked = days.copyOf()
+        val names = arrayOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+        AlertDialog.Builder(this).setTitle("Which days?")
+            .setMultiChoiceItems(names, checked) { _, which, on -> checked[which] = on }
+            .setPositiveButton("OK") { _, _ -> saveBaseSchedule(alarm, checked) }
+            .setNegativeButton("Cancel", null).show()
     }
 
     // ---------------- actions ----------------
 
     private fun act(label: String, block: () -> Unit) {
-        if (!store.isSetUp()) { showSettings(); return }
+        if (!store.isSetUp() && !store.hasBase()) { showSettings(); return }
         statusText.text = "$label…"
         Thread {
             val err = try { block(); null } catch (e: Exception) { e.message }
             ui.post {
                 if (err != null) toast(err)
                 refreshStatus()
+                renderSchedule()
             }
         }.start()
     }
 
     private fun refreshStatus() {
+        if (!store.isSetUp() && store.hasBase()) {
+            statusText.text = "Pot"
+            detailText.text = "Controlled through the base – add the Tapo login in ⚙ to see the plug here."
+            return
+        }
         if (!store.isSetUp()) {
             statusText.text = "Not set up"
             detailText.text = "Tap ⚙ Setup and enter the plug's IP address and your Tapo login."
@@ -365,6 +503,21 @@ class MainActivity : Activity() {
         val pw = field("Tapo account password", store.password, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         box.addView(text("Find the IP in the Tapo app: plug → ⚙ → Device info.", 13f, Color.GRAY))
         box.addView(ip); box.addView(email); box.addView(pw)
+        box.addView(text("Coffee maker base (optional) – its IP address, shown in Thonny or your router. With a base, the daily schedule lives in the base.", 13f, Color.GRAY).apply { setPadding(0, dp(10), 0, 0) })
+        val base = field("Base IP, e.g. 192.168.7.120", store.baseAddr, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        box.addView(base)
+        val fill = android.widget.CheckBox(this).apply {
+            text = "Only brew daily coffee if the pot was confirmed filled"; isChecked = store.fillCheck
+        }
+        box.addView(fill)
+        val remind = field("Bedtime reminder, e.g. 21:30",
+            String.format(java.util.Locale.UK, "%02d:%02d", store.remindAt / 60, store.remindAt % 60),
+            InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME)
+        box.addView(text("Bedtime reminder", 13f, Color.GRAY))
+        box.addView(remind)
+        val ready = field("Coffee ready after (min)", store.readyMinutes.toString(), InputType.TYPE_CLASS_NUMBER)
+        box.addView(text("Ready after (min) – used if the plug can't measure power", 13f, Color.GRAY))
+        box.addView(ready)
 
         val dlg = AlertDialog.Builder(this).setTitle("Tapo plug")
             .setView(box)
@@ -376,19 +529,33 @@ class MainActivity : Activity() {
                 store.ip = ip.text.toString()
                 store.email = email.text.toString()
                 store.password = pw.text.toString()
+                store.baseAddr = base.text.toString()
+                store.fillCheck = fill.isChecked
+                remind.text.toString().split(":").let { p ->
+                    val h = p.getOrNull(0)?.trim()?.toIntOrNull(); val m = p.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                    if (h != null && h in 0..23 && m in 0..59) store.remindAt = h * 60 + m
+                }
+                ready.text.toString().toIntOrNull()?.let { store.readyMinutes = it }
+                Scheduler.reschedule(this)
+                renderSchedule()
                 toast("Testing…")
                 Thread {
                     val err = try {
-                        val t = store.tapo()
-                        t.deviceInfo()
-                        t.setAutoOff(true, store.runMinutes)
+                        if (store.isSetUp()) {
+                            val t = store.tapo()
+                            t.deviceInfo()
+                            t.setAutoOff(true, store.runMinutes)
+                        }
+                        if (store.hasBase()) Base(store.baseAddr).status()
+                        if (!store.isSetUp() && !store.hasBase()) throw Exception("Enter the plug details or a base address")
                         null
                     } catch (e: Exception) { e.message }
                     ui.post {
                         if (err == null) {
-                            toast("Connected to the plug ✓")
+                            toast(if (store.hasBase()) "Connected ✓ (plug and base)" else "Connected to the plug ✓")
                             dlg.dismiss()
                             refreshStatus()
+                            renderSchedule()
                         } else {
                             AlertDialog.Builder(this).setTitle("Couldn't connect").setMessage(err)
                                 .setPositiveButton("OK", null).show()
@@ -468,6 +635,10 @@ class MainActivity : Activity() {
         minWidth = 0; minimumWidth = 0
         setPadding(dp(6), 0, dp(6), 0)
         setOnClickListener { onClick() }
+    }
+
+    private fun toggleChip(label: String, on: Boolean, onClick: () -> Unit) = chip(label, onClick).apply {
+        background = rounded(if (on) Color.parseColor("#3D8B5A") else teak, 10)
     }
 
     private fun smallButton(label: String, onClick: () -> Unit) = Button(this).apply {

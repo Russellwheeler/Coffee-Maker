@@ -64,6 +64,24 @@ class Tapo:
     def set_auto_off(self, enabled, minutes):
         self._call("set_auto_off_config", {"enable": bool(enabled), "delay_min": int(minutes)})
 
+    def power(self):
+        """Current power in watts, or None if the plug can't measure it (P100/P105)."""
+        try:
+            r = self._call("get_energy_usage", {})
+            if "current_power" in r:
+                return r["current_power"] / 1000      # milliwatts
+        except TapoError as e:
+            if "refused" not in str(e):
+                raise
+        try:
+            r = self._call("get_current_power", {})
+            if "current_power" in r:
+                return float(r["current_power"])      # watts
+        except TapoError as e:
+            if "refused" not in str(e):
+                raise
+        return None
+
     def brew(self, minutes):
         """Switch on, with the plug set to cut the power itself after `minutes`."""
         self.set_auto_off(True, minutes)

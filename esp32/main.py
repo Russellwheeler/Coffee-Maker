@@ -4,9 +4,16 @@
 #   POT  switch:  MANUAL = brew now   OFF = pot off   AUTO = brew at the alarm time
 #   LAMP switch:  MANUAL = lamp on    OFF = lamp off  AUTO = lamp comes on when the coffee is ready
 #
-# The pot is powered through a Tapo P100/P105 plug; the lamp is an LED in the
-# white cube, driven through a MOSFET. Settings are changed on a web page:
-# http://coffeemaker.local (or the IP address shown in Thonny's shell).
+# Filled check: an alarm brew only happens if the pot was "armed" since the last
+# brew – by moving the POT switch to AUTO (as you would after filling it), or by
+# tapping "Yes, it's filled" in the phone app. Can be turned off in settings.
+#
+# Coffee ready: if the plug measures power (Tapo P110/P115) the base watches the
+# heater and calls the coffee ready when it drops to keep-warm. A P100/P105 can't
+# measure power, so "ready" is simply a set number of minutes after brewing starts.
+#
+# Web page:  http://coffeemaker.local  (or the IP address shown in Thonny's shell)
+# App API:   GET /api/status   POST /api/set (JSON)   POST /api/brew   POST /api/off
 
 import json
 import time
@@ -25,6 +32,12 @@ LAMP_AUTO = 6
 LAMP_PWM = 7      # gate of the lamp MOSFET
 BOARD_LED = 8     # the little blue LED (on = Wi-Fi and time OK)
 
+# ---------------- brew detection (only used if the plug measures power) ----------------
+HEAT_W = 200          # above this the percolator is heating
+COOL_W = 80           # below this (twice in a row) brewing has finished
+EMPTY_S = 90          # heating for less than this suggests an empty pot
+MAX_BREW_S = 30 * 60  # give up watching after this
+
 CONFIG_FILE = "config.json"
 DEFAULTS = {
     "wifi_ssid": "", "wifi_password": "",
@@ -32,10 +45,13 @@ DEFAULTS = {
     "alarm": "07:00",
     "days": [1, 1, 1, 1, 1, 1, 1],     # Mon … Sun
     "brew_minutes": 20,                # plug cuts the power after this
-    "ready_minutes": 10,               # how long after the alarm the coffee is ready
+    "ready_minutes": 10,               # used when the plug can't measure power
     "lamp_minutes": 30,                # how long the lamp stays on in AUTO
     "fade_seconds": 60,                # lamp fade-in time in AUTO
     "lamp_brightness": 100,            # percent
+    "require_fill": True,              # only brew on the alarm if armed since the last brew
+    "armed": False,
+    "skip_day": -1,                    # local day number of an alarm to skip
     "swap_pot": False,                 # set True if MANUAL/AUTO come out the wrong way round
     "swap_lamp": False,
 }
@@ -53,7 +69,7 @@ def load_config():
     return cfg
 
 
-def save_config(cfg):
+def save_config():
     with open(CONFIG_FILE, "w") as f:
         json.dump(cfg, f)
 
@@ -82,6 +98,11 @@ def local_now():
 def parse_hhmm(s):
     h, m = s.split(":")
     return int(h) % 24, int(m) % 60
+
+
+def hhmm(t):
+    lt = time.localtime(t)
+    return "%02d:%02d" % (lt[3], lt[4])
 
 
 # ---------------- hardware ----------------
@@ -133,19 +154,15 @@ class Lamp:
     def set(self, on, fade_s=0):
         self.target = (cfg["lamp_brightness"] / 100) if on else 0.0
         diff = abs(self.target - self.level)
-        self.step = diff if fade_s <= 0 else max(diff / (fade_s * 20), 0.0005)
+        self.step = diff if fade_s <= 0 else max(diff / (fade_s * 50), 0.0002)
 
-    def tick(self):                    # called every 50 ms
+    def tick(self):                    # called every 20 ms
         if self.level < self.target:
             self.level = min(self.target, self.level + self.step)
         elif self.level > self.target:
             self.level = max(self.target, self.level - self.step)
         # squared for a natural-looking fade
         self.pwm.duty_u16(int(self.level * self.level * 65535))
-
-    @property
-    def is_on(self):
-        return self.target > 0
 
 
 pot_sw = Switch3(POT_MANUAL, POT_AUTO, "swap_pot")
@@ -159,14 +176,11 @@ log_lines = []
 
 
 def log(msg):
-    stamp = "--:--"
-    if time_ok:
-        t = time.localtime(local_now())
-        stamp = "%02d:%02d" % (t[3], t[4])
+    stamp = hhmm(local_now()) if time_ok else "--:--"
     line = "%s %s" % (stamp, msg)
     print(line)
     log_lines.insert(0, line)
-    del log_lines[8:]
+    del log_lines[10:]
 
 
 # ---------------- plug ----------------
@@ -180,6 +194,7 @@ def plug(action):
     if not cfg["tapo_ip"]:
         log("Plug not set up")
         return False
+    err = None
     for attempt in range(3):
         try:
             if action == "brew":
@@ -196,18 +211,93 @@ def plug(action):
     return False
 
 
+# ---------------- brewing and ready detection ----------------
+
+# phase: idle | brewing | ready | empty | failed
+brew = {"phase": "idle", "id": 0, "start": 0, "ready": 0, "heat": 0, "low": 0, "energy": None, "watts": None}
+lamp_off_at = None
+
+
+def start_brew(source):
+    if not plug("brew"):
+        brew["phase"] = "failed"
+        return False
+    now = local_now()
+    brew.update(phase="brewing", id=now, start=now, ready=0, heat=0, low=0, watts=None)
+    if cfg["armed"]:
+        cfg["armed"] = False
+        save_config()
+    log("Brewing (%s)" % source)
+    return True
+
+
+def stop_brew():
+    plug("off")
+    if brew["phase"] == "brewing":
+        brew["phase"] = "idle"
+
+
+def coffee_ready():
+    global lamp_off_at
+    now = local_now()
+    brew.update(phase="ready", ready=now)
+    log("Coffee ready after %d min" % ((now - brew["start"]) // 60))
+    if lamp_sw.state == "AUTO":
+        lamp.set(True, cfg["fade_seconds"])
+        lamp_off_at = now + cfg["lamp_minutes"] * 60
+
+
+def watch_brew():
+    """Called every 15 s while brewing."""
+    now = local_now()
+    elapsed = now - brew["start"]
+    watts = None
+    if brew["energy"] is not False:
+        try:
+            watts = tapo().power()
+        except (TapoError, OSError):
+            return                      # try again next time
+        brew["energy"] = watts is not None
+        brew["watts"] = watts
+
+    if watts is None:                   # plug can't measure power: use the timer
+        if elapsed >= cfg["ready_minutes"] * 60:
+            coffee_ready()
+        return
+
+    if watts >= HEAT_W:
+        brew["heat"] += 15
+        brew["low"] = 0
+    elif watts < COOL_W and brew["heat"] > 0:
+        brew["low"] += 1
+        if brew["low"] >= 2:
+            if brew["heat"] < EMPTY_S:
+                plug("off")
+                brew["phase"] = "empty"
+                log("Heated only %d s – pot may be EMPTY. Switched off." % brew["heat"])
+            else:
+                coffee_ready()
+            return
+    if brew["heat"] == 0 and elapsed > 180:
+        # never saw it heating (pot switched off at the pot, or very low power): fall back
+        if elapsed >= cfg["ready_minutes"] * 60:
+            coffee_ready()
+    elif elapsed > MAX_BREW_S:
+        coffee_ready()
+
+
 # ---------------- switch behaviour ----------------
 
 def on_pot(state):
     log("Pot switch: " + state)
     if state == "MANUAL":
-        plug("brew")
+        start_brew("switch")
     elif state == "OFF":
-        plug("off")
-    # AUTO: armed – brews at the alarm time
-
-
-lamp_off_at = None
+        stop_brew()
+    elif state == "AUTO":
+        cfg["armed"] = True             # set to AUTO = pot filled and ready for the alarm
+        save_config()
+        log("Armed for %s" % next_alarm_text())
 
 
 def on_lamp(state):
@@ -219,7 +309,32 @@ def on_lamp(state):
 
 # ---------------- alarm ----------------
 
-fired = {}          # event name -> local day number it last fired
+fired = {}          # local day number -> True once the alarm has been handled
+
+
+def next_alarm():
+    """Local epoch of the next alarm (ignoring skip), or None."""
+    if not any(cfg["days"]):
+        return None
+    now = local_now()
+    h, m = parse_hhmm(cfg["alarm"])
+    for d in range(8):
+        t = time.localtime(now + d * 86400)
+        at = time.mktime((t[0], t[1], t[2], h, m, 0, 0, 0))
+        if at > now and cfg["days"][t[6]]:
+            return at
+    return None
+
+
+def next_alarm_text():
+    at = next_alarm()
+    if at is None:
+        return "no days set"
+    t = time.localtime(at)
+    txt = "%s %02d:%02d" % (DAY_NAMES[t[6]], t[3], t[4])
+    if at // 86400 == cfg["skip_day"]:
+        txt += " (skipped)"
+    return txt
 
 
 def check_alarm():
@@ -229,23 +344,22 @@ def check_alarm():
     today = now // 86400
     h, m = parse_hhmm(cfg["alarm"])
     alarm_t = time.mktime((t[0], t[1], t[2], h, m, 0, 0, 0))
-    ready_t = alarm_t + cfg["ready_minutes"] * 60
-    day_on = cfg["days"][t[6]]
 
-    # Brew: only within 2 minutes of the alarm, so a power cut doesn't cause a late brew.
-    if day_on and alarm_t <= now < alarm_t + 120 and fired.get("brew") != today:
-        fired["brew"] = today
-        if pot_sw.state == "AUTO":
-            log("Alarm %s – brewing" % cfg["alarm"])
-            plug("brew")
-
-    # Lamp: comes on when the coffee should be ready.
-    if day_on and ready_t <= now < ready_t + 120 and fired.get("lamp") != today:
-        fired["lamp"] = today
-        if lamp_sw.state == "AUTO":
-            log("Coffee ready – lamp on")
-            lamp.set(True, cfg["fade_seconds"])
-            lamp_off_at = now + cfg["lamp_minutes"] * 60
+    # Only within 2 minutes of the alarm, so a power cut doesn't cause a late brew.
+    if cfg["days"][t[6]] and alarm_t <= now < alarm_t + 120 and not fired.get(today):
+        fired[today] = True
+        if pot_sw.state != "AUTO":
+            pass
+        elif cfg["skip_day"] == today:
+            log("Alarm skipped (skip set)")
+        elif cfg["require_fill"] and not cfg["armed"]:
+            log("Alarm NOT brewed – pot not confirmed filled")
+        else:
+            log("Alarm %s" % cfg["alarm"])
+            start_brew("alarm")
+        if cfg["skip_day"] == today:
+            cfg["skip_day"] = -1
+            save_config()
 
     if lamp_off_at and now >= lamp_off_at:
         lamp_off_at = None
@@ -254,17 +368,56 @@ def check_alarm():
             log("Lamp off")
 
 
-def next_alarm_text():
-    if not any(cfg["days"]):
-        return "no days set"
+def status():
     now = local_now()
-    h, m = parse_hhmm(cfg["alarm"])
-    for d in range(8):
-        t = time.localtime(now + d * 86400)
-        at = time.mktime((t[0], t[1], t[2], h, m, 0, 0, 0))
-        if at > now and cfg["days"][t[6]]:
-            return "%s %02d:%02d" % (DAY_NAMES[t[6]], h, m)
-    return "none"
+    at = next_alarm()
+    b = brew
+    return {
+        "time": hhmm(now) if time_ok else None,
+        "pot_switch": pot_sw.state,
+        "lamp_switch": lamp_sw.state,
+        "alarm": cfg["alarm"],
+        "days": cfg["days"],
+        "next": next_alarm_text(),
+        "next_in_s": (at - now) if (at and time_ok) else None,
+        "skip_next": bool(at and at // 86400 == cfg["skip_day"]),
+        "require_fill": cfg["require_fill"],
+        "armed": cfg["armed"],
+        "brew_minutes": cfg["brew_minutes"],
+        "ready_minutes": cfg["ready_minutes"],
+        "brew": {
+            "phase": b["phase"],
+            "id": b["id"],
+            "started_s_ago": (now - b["start"]) if b["start"] else None,
+            "ready_s_ago": (now - b["ready"]) if b["ready"] else None,
+            "watts": b["watts"],
+            "energy": b["energy"],
+        },
+        "log": log_lines[:5],
+    }
+
+
+def apply_settings(d):
+    if "alarm" in d:
+        parse_hhmm(d["alarm"])           # raises ValueError if bad
+        cfg["alarm"] = d["alarm"]
+    if "days" in d:
+        cfg["days"] = [1 if x else 0 for x in d["days"]][:7]
+    for k in ("brew_minutes", "ready_minutes", "lamp_minutes", "fade_seconds", "lamp_brightness"):
+        if k in d:
+            cfg[k] = int(d[k])
+    if "require_fill" in d:
+        cfg["require_fill"] = bool(d["require_fill"])
+    if "armed" in d:
+        cfg["armed"] = bool(d["armed"])
+        if cfg["armed"]:
+            log("Armed (from app)")
+    if "skip_next" in d:
+        at = next_alarm()
+        cfg["skip_day"] = (at // 86400) if (d["skip_next"] and at) else -1
+        log("Next alarm skipped" if cfg["skip_day"] >= 0 else "Skip cleared")
+    fired.clear()
+    save_config()
 
 
 # ---------------- tasks ----------------
@@ -314,12 +467,16 @@ async def wifi_time_task():
 
 
 async def alarm_task():
+    n = 0
     while True:
         if time_ok:
             try:
                 check_alarm()
+                if brew["phase"] == "brewing" and n % 15 == 0:
+                    watch_brew()
             except Exception as e:
-                log("Alarm error: %s" % e)
+                log("Error: %s" % e)
+        n += 1
         await asyncio.sleep(1)
 
 
@@ -347,9 +504,12 @@ def parse_form(body):
     return form
 
 
+PHASE_TEXT = {"idle": "–", "brewing": "Brewing…", "ready": "Ready ☕", "empty": "Stopped – pot may be EMPTY",
+              "failed": "Couldn't reach plug"}
+
+
 def page(msg=""):
-    t = time.localtime(local_now())
-    now_txt = "%02d:%02d" % (t[3], t[4]) if time_ok else "not set yet"
+    now_txt = hhmm(local_now()) if time_ok else "not set yet"
     days = "".join(
         '<label><input type="checkbox" name="d%d"%s>%s</label> '
         % (i, " checked" if cfg["days"][i] else "", DAY_NAMES[i]) for i in range(7))
@@ -358,6 +518,11 @@ def page(msg=""):
         return ('<p>%s <input type="number" name="%s" value="%d" min="%d" max="%d"></p>'
                 % (label, name, cfg[name], lo, hi))
 
+    def chk(name, label):
+        return '<label><input type="checkbox" name="%s"%s>%s</label><br>' % (
+            name, " checked" if cfg[name] else "", label)
+
+    watts = "" if brew["watts"] is None else " (%d W)" % brew["watts"]
     logs = "<br>".join(log_lines) or "–"
     return """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Coffee Maker</title><style>
@@ -369,7 +534,7 @@ button{font-size:18px;padding:10px 16px;border:0;border-radius:10px;color:#fff;m
 label{display:inline-block;margin:4px 8px 4px 0}h1{margin:4px 0}</style></head><body>
 <h1>Coffee Maker</h1><b>%s</b>
 <div class="c">Time now: <b>%s</b><br>Pot switch: <b>%s</b> &nbsp; Lamp switch: <b>%s</b><br>
-Next alarm: <b>%s</b></div>
+Next alarm: <b>%s</b><br>Filled: <b>%s</b><br>Brew: <b>%s%s</b></div>
 <div class="c"><form method="post" action="/act">
 <button class="g" name="a" value="brew">Brew now</button>
 <button class="r" name="a" value="off">Pot off</button>
@@ -377,19 +542,28 @@ Next alarm: <b>%s</b></div>
 <form class="c" method="post" action="/save">
 <p>Alarm <input type="time" name="alarm" value="%s"></p><p>%s</p>
 %s%s%s%s%s
-<p><label><input type="checkbox" name="swap_pot"%s>Swap pot switch MANUAL/AUTO</label><br>
-<label><input type="checkbox" name="swap_lamp"%s>Swap lamp switch MANUAL/AUTO</label></p>
+<p>%s%s%s</p>
 <button class="t">Save</button></form>
 <div class="c"><small>%s</small></div></body></html>""" % (
         msg, now_txt, pot_sw.state, lamp_sw.state, next_alarm_text(),
+        ("yes" if cfg["armed"] else "not confirmed") if cfg["require_fill"] else "check off",
+        PHASE_TEXT.get(brew["phase"], brew["phase"]), watts,
         cfg["alarm"], days,
         num("brew_minutes", "Pot power on for (min)", 1, 120),
-        num("ready_minutes", "Coffee ready after (min)", 0, 60),
+        num("ready_minutes", "Ready after (min, if plug can't measure power)", 0, 60),
         num("lamp_minutes", "Lamp stays on for (min)", 1, 240),
         num("fade_seconds", "Lamp fade-in (s)", 0, 600),
         num("lamp_brightness", "Lamp brightness (%)", 1, 100),
-        " checked" if cfg["swap_pot"] else "", " checked" if cfg["swap_lamp"] else "",
+        chk("require_fill", "Only brew on the alarm if the pot was confirmed filled"),
+        chk("swap_pot", "Swap pot switch MANUAL/AUTO"),
+        chk("swap_lamp", "Swap lamp switch MANUAL/AUTO"),
         logs)
+
+
+def reply(writer, body, ctype):
+    writer.write(("HTTP/1.0 200 OK\r\nContent-Type: %s\r\nAccess-Control-Allow-Origin: *\r\n"
+                  "Content-Length: %d\r\nConnection: close\r\n\r\n" % (ctype, len(body))).encode())
+    writer.write(body)
 
 
 async def handle(reader, writer):
@@ -404,38 +578,61 @@ async def handle(reader, writer):
             if line.lower().startswith(b"content-length:"):
                 length = int(line.split(b":")[1])
         body = (await reader.readexactly(length)).decode() if length else ""
+
+        # ----- JSON API for the phone app -----
+        if path.startswith("/api/"):
+            ok = True
+            err = None
+            try:
+                if path == "/api/set" and method == "POST":
+                    apply_settings(json.loads(body or "{}"))
+                elif path == "/api/brew" and method == "POST":
+                    ok = start_brew("app")
+                elif path == "/api/off" and method == "POST":
+                    stop_brew()
+                elif path != "/api/status":
+                    ok, err = False, "unknown"
+            except (ValueError, KeyError, TypeError) as e:
+                ok, err = False, str(e)
+            out = status()
+            out["ok"] = ok
+            if err:
+                out["error"] = err
+            reply(writer, json.dumps(out).encode(), "application/json")
+            await writer.drain()
+            return
+
+        # ----- web page -----
         msg = ""
         if method == "POST" and path == "/save":
             f = parse_form(body)
             try:
-                parse_hhmm(f.get("alarm", cfg["alarm"]))
-                cfg["alarm"] = f.get("alarm", cfg["alarm"])
-                cfg["days"] = [1 if ("d%d" % i) in f else 0 for i in range(7)]
+                d = {"alarm": f.get("alarm", cfg["alarm"]),
+                     "days": [("d%d" % i) in f for i in range(7)],
+                     "require_fill": "require_fill" in f}
                 for k in ("brew_minutes", "ready_minutes", "lamp_minutes", "fade_seconds", "lamp_brightness"):
                     if k in f:
-                        cfg[k] = int(f[k])
+                        d[k] = f[k]
+                apply_settings(d)
                 cfg["swap_pot"] = "swap_pot" in f
                 cfg["swap_lamp"] = "swap_lamp" in f
-                save_config(cfg)
-                fired.clear()
+                save_config()
                 msg = "Saved ✓"
             except ValueError:
                 msg = "Couldn't read that – not saved"
         elif method == "POST" and path == "/act":
             a = parse_form(body).get("a")
             if a == "brew":
-                msg = "Brewing ✓" if plug("brew") else "Couldn't reach the plug"
+                msg = "Brewing ✓" if start_brew("web page") else "Couldn't reach the plug"
             elif a == "off":
-                msg = "Pot off ✓" if plug("off") else "Couldn't reach the plug"
+                stop_brew()
+                msg = "Pot off"
             elif a == "lamp":
                 lamp.set(True, 0)
                 await asyncio.sleep(3)
                 lamp.set(lamp_sw.state == "MANUAL" or lamp_off_at is not None, 0)
                 msg = "Lamp tested"
-        html = page(msg).encode()
-        writer.write(("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                      "Content-Length: %d\r\nConnection: close\r\n\r\n" % len(html)).encode())
-        writer.write(html)
+        reply(writer, page(msg).encode(), "text/html; charset=utf-8")
         await writer.drain()
     except Exception as e:
         print("web error", e)

@@ -16,7 +16,20 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
+      - run: chmod +x gradlew && ./gradlew assembleDebug --console=plain 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+        shell: bash
+      - name: Publish compile errors
+        if: failure()
+        run: |
+          { echo '```'; grep -E '^e: |error:|FAILURE|What went wrong' -A3 build.log | head -80; echo '```'; } > errors.md
+      - uses: softprops/action-gh-release@v2
+        if: failure()
+        with:
+          tag_name: build-errors
+          name: Last build errors
+          body_path: errors.md
+          prerelease: true
+          make_latest: false
       - run: cp app/build/outputs/apk/debug/app-debug.apk CoffeeMaker.apk
       - uses: actions/upload-artifact@v4
         with:

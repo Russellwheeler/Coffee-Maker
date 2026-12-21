@@ -45,6 +45,23 @@ class Tapo(private val ip: String, email: String, password: String) {
         call("set_auto_off_config", JSONObject().put("enable", enabled).put("delay_min", minutes))
     }
 
+    /** Current power in watts, or null if the plug can't measure it (P100/P105). */
+    fun powerWatts(): Double? {
+        try {
+            val r = call("get_energy_usage", JSONObject())
+            if (r.has("current_power")) return r.getDouble("current_power") / 1000.0   // milliwatts
+        } catch (e: TapoException) {
+            if (e.message?.contains("refused") != true) throw e
+        }
+        try {
+            val r = call("get_current_power", JSONObject())
+            if (r.has("current_power")) return r.getDouble("current_power")            // watts
+        } catch (e: TapoException) {
+            if (e.message?.contains("refused") != true) throw e
+        }
+        return null
+    }
+
     fun autoOffConfig(): JSONObject = call("get_auto_off_config", JSONObject().put("start_index", 0))
 
     // ---------- protocol ----------
@@ -79,6 +96,7 @@ class Tapo(private val ip: String, email: String, password: String) {
     private fun handshake(): Session {
         val local = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val (c1, r1, cookieHeader) = post("$base/handshake1", local, null)
+        if (c1 == 403) throw TapoException("Plug refused the app – turn on Third-Party Compatibility in the Tapo app (Me → Third-Party Services)")
         if (c1 != 200 || r1.size < 48) throw TapoException("Couldn't reach the plug at $ip (handshake $c1)")
         val remote = r1.copyOfRange(0, 16)
         val serverHash = r1.copyOfRange(16, 48)

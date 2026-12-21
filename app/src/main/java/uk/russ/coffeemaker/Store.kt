@@ -84,6 +84,53 @@ class Store(context: Context) {
         get() = p.getString("last", "") ?: ""
         set(v) = p.edit().putString("last", v).apply()
 
+    /** IP address of the ESP32 coffee maker base, empty = no base (the app keeps the schedule). */
+    var baseAddr: String
+        get() = p.getString("base", "") ?: ""
+        set(v) = p.edit().putString("base", v.trim().removePrefix("http://").trimEnd('/')).apply()
+
+    fun hasBase() = baseAddr.isNotEmpty()
+
+    /** Only brew on a daily time if the pot was confirmed filled. */
+    var fillCheck: Boolean
+        get() = p.getBoolean("fill", true)
+        set(v) = p.edit().putBoolean("fill", v).apply()
+
+    /** Bedtime reminder, minutes after midnight (default 21:30). */
+    var remindAt: Int
+        get() = p.getInt("remind", 21 * 60 + 30)
+        set(v) = p.edit().putInt("remind", v).apply()
+
+    /** Minutes from switch-on to "coffee's ready" when the plug can't measure power. */
+    var readyMinutes: Int
+        get() = p.getInt("ready", 10)
+        set(v) = p.edit().putInt("ready", v.coerceIn(1, 60)).apply()
+
+    /** The daily occurrence (millis) the pot was confirmed filled for, 0 = none. */
+    var armedFor: Long
+        get() = p.getLong("armed", 0L)
+        set(v) = p.edit().putLong("armed", v).apply()
+
+    /** The daily occurrence (millis) to skip, 0 = none. */
+    var skipFor: Long
+        get() = p.getLong("skip", 0L)
+        set(v) = p.edit().putLong("skip", v).apply()
+
+    // Brew being watched for "ready" (app-only mode), 0 = none
+    var watchStart: Long
+        get() = p.getLong("wstart", 0L)
+        set(v) = p.edit().putLong("wstart", v).apply()
+    var watchHeat: Int
+        get() = p.getInt("wheat", 0)
+        set(v) = p.edit().putInt("wheat", v).apply()
+    var watchLow: Int
+        get() = p.getInt("wlow", 0)
+        set(v) = p.edit().putInt("wlow", v).apply()
+    /** Last base brew id we sent a "ready" notification for. */
+    var notifiedBrew: Long
+        get() = p.getLong("nbrew", 0L)
+        set(v) = p.edit().putLong("nbrew", v).apply()
+
     fun isSetUp() = ip.isNotEmpty() && email.isNotEmpty() && password.isNotEmpty()
 
     fun tapo() = Tapo(ip, email, password)
