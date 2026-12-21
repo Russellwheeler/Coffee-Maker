@@ -74,68 +74,69 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
-            setPadding(dp(18), dp(22), dp(18), dp(28))
+            setPadding(dp(14), dp(10), dp(14), dp(12))
         }
 
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(text("Coffee Maker", 28f, cream, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(text("Coffee Maker", 24f, cream, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(smallButton("⚙ Setup") { showSettings() })
         root.addView(header)
 
-        // Status card
+        // Status card – tap the status to refresh
         val status = cardBox()
-        statusText = text("Pot: …", 22f, cream, bold = true)
-        detailText = text("", 14f, muted)
-        status.addView(statusText)
+        val st = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        statusText = text("Pot: …", 20f, cream, bold = true)
+        st.addView(statusText, weight())
+        st.addView(smallButton("↻") { refreshStatus() })
+        status.addView(st)
+        detailText = text("", 13f, muted)
         status.addView(detailText)
-        val row = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
+        val row = LinearLayout(this).apply { setPadding(0, dp(8), 0, 0) }
         row.addView(bigButton("Brew now", green) { act("Brewing") { Kettle.boil(this) } }, weight())
         row.addView(space(dp(10)))
         row.addView(bigButton("Off", red) { act("Off") { Kettle.off(this) } }, weight())
         status.addView(row)
-        status.addView(smallButton("↻ Refresh") { refreshStatus() }.also {
-            (it.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(6)
-        })
         root.addView(status)
 
         warnBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(warnBox)
 
-        // Tea in …
+        // Coffee in …
         val soon = cardBox()
-        soon.addView(text("Coffee in…", 18f, cream, bold = true))
-        val soonRow = LinearLayout(this).apply { setPadding(0, dp(8), 0, 0) }
-        listOf(10, 20, 30, 60).forEachIndexed { i, m ->
-            if (i > 0) soonRow.addView(space(dp(6)))
-            soonRow.addView(chip(if (m < 60) "$m min" else "1 hr") { setOneOff(m) }, weight())
+        soon.addView(text("Coffee in…", 16f, cream, bold = true))
+        val soonRow = LinearLayout(this).apply { setPadding(0, dp(6), 0, 0) }
+        listOf(10 to "10m", 20 to "20m", 30 to "30m", 60 to "1h").forEach { (m, label) ->
+            soonRow.addView(chip(label) { setOneOff(m) }, weight())
+            soonRow.addView(space(dp(6)))
         }
+        soonRow.addView(chip("At…") { pickOneOffTime() }, weight())
         soon.addView(soonRow)
-        soon.addView(smallButton("Pick a time today/tomorrow…") { pickOneOffTime() })
-        oneOffRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+        oneOffRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         soon.addView(oneOffRow)
         root.addView(soon)
 
         // Daily coffee times
         val daily = cardBox()
         val dh = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        dh.addView(text("Daily coffee times", 18f, cream, bold = true), weight())
+        dh.addView(text("Daily coffee", 16f, cream, bold = true), weight())
         dh.addView(smallButton("+ Add") { addTeaTime() })
         daily.addView(dh)
+        nextText = text("", 13f, muted)
+        daily.addView(nextText)
         timesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         daily.addView(timesBox)
-        nextText = text("", 15f, cream).apply { setPadding(0, dp(10), 0, 0) }
-        daily.addView(nextText)
         root.addView(daily)
 
-        // Run time
+        // Run time – one line
         val run = cardBox()
-        run.addView(text("Power stays on for", 18f, cream, bold = true))
-        run.addView(text("The plug cuts the power itself after this, even if the phone is off.", 13f, muted))
+        val rr = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        rr.addView(text("Power stays on for", 16f, cream, bold = true), weight())
         runButton = chip("") { editRunMinutes() }
-        run.addView(runButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        rr.addView(runButton)
+        run.addView(rr)
         root.addView(run)
 
-        lastText = text("", 13f, muted).apply { setPadding(dp(4), dp(10), dp(4), 0) }
+        lastText = text("", 12f, muted).apply { setPadding(dp(4), dp(6), dp(4), 0) }
         root.addView(lastText)
 
         return ScrollView(this).apply {
@@ -146,13 +147,13 @@ class MainActivity : Activity() {
     }
 
     private fun renderSchedule() {
-        runButton.text = "${store.runMinutes} minutes  ✎"
+        runButton.text = " ${store.runMinutes} min ✎ "
 
         // one-off
         oneOffRow.removeAllViews()
         val one = store.oneOffAt
         if (one > System.currentTimeMillis()) {
-            oneOffRow.addView(text("Set for ${Scheduler.fmt(one)}", 16f, cream, bold = true), weight())
+            oneOffRow.addView(text("Set for ${Scheduler.fmt(one)}", 15f, cream, bold = true), weight())
             oneOffRow.addView(smallButton("Cancel") {
                 store.oneOffAt = 0
                 Scheduler.reschedule(this)
@@ -160,23 +161,19 @@ class MainActivity : Activity() {
             })
         }
 
-        // daily list
+        // daily list – one compact line each
         timesBox.removeAllViews()
         val times = store.teaTimes
-        if (times.isEmpty()) {
-            timesBox.addView(text("None yet – tap + Add.", 14f, muted).apply { setPadding(0, dp(8), 0, 0) })
-        }
         times.forEachIndexed { i, t ->
             val r = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, 0)
+                setPadding(0, dp(2), 0, 0)
             }
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(text(t.label(), 26f, if (t.enabled) cream else muted, bold = true).apply {
+            r.addView(text(t.label(), 20f, if (t.enabled) cream else muted, bold = true).apply {
                 setOnClickListener { editTime(i) }
+                setPadding(0, 0, dp(10), 0)
             })
-            col.addView(text(t.daysLabel() + "  ✎", 14f, muted).apply { setOnClickListener { editDays(i) } })
-            r.addView(col, weight())
+            r.addView(text(t.daysLabel() + " ✎", 13f, muted).apply { setOnClickListener { editDays(i) } }, weight())
             r.addView(Switch(this).apply {
                 isChecked = t.enabled
                 setOnCheckedChangeListener { _, on -> updateTime(i) { it.enabled = on } }
@@ -192,7 +189,11 @@ class MainActivity : Activity() {
         }
 
         val next = Scheduler.nextAt(this)
-        nextText.text = if (next != null) "Next coffee: ${Scheduler.fmt(next)}" else "No coffee scheduled"
+        nextText.text = when {
+            next != null -> "Next: ${Scheduler.fmt(next)}"
+            times.isEmpty() -> "None yet – tap + Add"
+            else -> "Nothing scheduled"
+        }
 
         // warnings
         warnBox.removeAllViews()
@@ -392,27 +393,34 @@ class MainActivity : Activity() {
     private fun cardBox() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = rounded(card, 14)
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
     }
 
     private fun bigButton(label: String, color: Int, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 20f; setTextColor(Color.WHITE); isAllCaps = false
+        text = label; textSize = 19f; setTextColor(Color.WHITE); isAllCaps = false
         typeface = Typeface.DEFAULT_BOLD
         background = rounded(color, 12)
-        minHeight = dp(64)
+        minHeight = dp(54); minimumHeight = dp(54)
         setOnClickListener { onClick() }
     }
 
     private fun chip(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 16f; setTextColor(cream); isAllCaps = false
+        text = label; textSize = 15f; setTextColor(cream); isAllCaps = false
+        maxLines = 1
         background = rounded(teak, 10)
+        minHeight = dp(42); minimumHeight = dp(42)
+        minWidth = 0; minimumWidth = 0
+        setPadding(dp(6), 0, dp(6), 0)
         setOnClickListener { onClick() }
     }
 
     private fun smallButton(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; textSize = 14f; setTextColor(cream); isAllCaps = false
         setBackgroundColor(Color.TRANSPARENT)
+        minHeight = dp(40); minimumHeight = dp(40)
+        minWidth = 0; minimumWidth = 0
+        setPadding(dp(8), 0, dp(8), 0)
         layoutParams = LinearLayout.LayoutParams(-2, -2)
         setOnClickListener { onClick() }
     }

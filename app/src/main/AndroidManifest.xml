@@ -9,7 +9,7 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@android:drawable/ic_lock_idle_alarm"
+        android:icon="@mipmap/ic_launcher"
         android:label="Coffee Maker"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
