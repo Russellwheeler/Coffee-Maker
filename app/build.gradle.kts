@@ -11,8 +11,8 @@ android {
         applicationId = "uk.russ.coffeemaker"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.8"
+        versionCode = 9
+        versionName = "0.9"
     }
 
     signingConfigs {

@@ -587,7 +587,7 @@ class MainActivity : Activity() {
         box.addView(text("Bedtime reminder", 13f, Color.GRAY))
         box.addView(remind)
         box.addView(text("Electricity price (pence per kWh)", 13f, Color.GRAY))
-        val price = field("e.g. 26.32", store.pricePence.toString(), InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        val price = field("e.g. 25.88", store.pricePence.toString(), InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
         box.addView(price)
         val ready = field("Coffee ready after (min)", store.readyMinutes.toString(), InputType.TYPE_CLASS_NUMBER)
         box.addView(text("Ready after (min) – used if the plug can't measure power", 13f, Color.GRAY))

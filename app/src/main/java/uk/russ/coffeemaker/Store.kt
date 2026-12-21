@@ -133,7 +133,7 @@ class Store(context: Context) {
 
     /** Electricity price in pence per kWh. */
     var pricePence: Float
-        get() = p.getFloat("price", 26.32f)
+        get() = p.getFloat("price", 25.88f)
         set(v) = p.edit().putFloat("price", v.coerceIn(1f, 200f)).apply()
 
     /** Plug's "today" energy (Wh) when the current brew started, -1 = not recorded yet. */
