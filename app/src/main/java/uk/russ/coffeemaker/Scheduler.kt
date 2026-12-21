@@ -44,7 +44,15 @@ object Kettle {
                 if (!s.isSetUp()) throw e
             }
         }
-        s.tapo().setOn(false)
+        // Switch off, then make sure it really is off (retry up to twice).
+        val t = s.tapo()
+        repeat(3) { attempt ->
+            t.setOn(false)
+            Thread.sleep(1200)
+            val on = try { t.deviceInfo().optBoolean("device_on") } catch (e: Exception) { true }
+            if (!on) return
+            if (attempt == 2) throw Exception("The plug didn't switch off – try again")
+        }
     }
 
     /** Retries a few times – Wi-Fi can take a moment to wake when the phone is asleep. */

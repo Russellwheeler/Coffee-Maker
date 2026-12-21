@@ -393,6 +393,7 @@ class MainActivity : Activity() {
                 if (err != null) toast(err)
                 refreshStatus()
                 renderSchedule()
+                ui.postDelayed({ if (!isFinishing) refreshStatus() }, 4000)   // re-check once the plug has settled
             }
         }.start()
     }
@@ -469,7 +470,8 @@ class MainActivity : Activity() {
                 val model = info.optString("model", "Tapo")
                 var watts: Double? = null
                 val power = try {
-                    watts = store.tapo().powerWatts()
+                    // When the plug is off no power can flow – its meter just lags a few seconds.
+                    watts = if (on) store.tapo().powerWatts() else store.tapo().powerWatts()?.let { 0.0 }
                     watts?.let { "⚡ ${"%.0f".format(it)} W" } ?: "no power meter"
                 } catch (e: Exception) { "power: ${e.message}" }
                 updateCosts(on, watts, try { store.tapo().todayWh() } catch (e: Exception) { null })
