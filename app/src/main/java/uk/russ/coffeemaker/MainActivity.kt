@@ -114,7 +114,7 @@ class MainActivity : Activity() {
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.parseColor("#4A2E1D"), Color.parseColor("#2B1D14"), Color.parseColor("#1A100A"))
             )
-            setPadding(dp(14), dp(10), dp(14), dp(12))
+            setPadding(dp(14), dp(6), dp(14), dp(10))
         }
 
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -122,13 +122,14 @@ class MainActivity : Activity() {
             setImageResource(R.drawable.coffee_icon)
             elevation = dp(6).toFloat()
         }
-        header.addView(headerIcon, LinearLayout.LayoutParams(dp(72), dp(72)).apply { rightMargin = dp(12) })
+        header.addView(headerIcon, LinearLayout.LayoutParams(dp(54), dp(54)).apply { rightMargin = dp(10) })
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(text("Coffee Maker", 26f, cream, bold = true).apply {
+        titles.addView(text("Coffee Maker", 23f, cream, bold = true).apply {
             setShadowLayer(8f, 0f, 2f, Color.parseColor("#80000000"))
         })
-        subtitle = text("Russell Hobbs · since the '70s", 13f, Color.parseColor("#E8A866")).apply {
+        subtitle = text("Russell Hobbs · since the '70s", 12f, Color.parseColor("#E8A866")).apply {
             typeface = Typeface.create("serif", Typeface.ITALIC)
+            maxLines = 1
         }
         titles.addView(subtitle)
         header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
@@ -203,8 +204,8 @@ class MainActivity : Activity() {
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.parseColor("#3A3A40"), Color.parseColor("#1E1E22"))
             ).apply { cornerRadius = dp(14).toFloat(); setStroke(dp(3), Color.parseColor("#8A3A1A")) }
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+            setPadding(dp(12), dp(6), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
         }
         root.addView(switchPanel)
         updateSwitches(null, reachable = false)
@@ -325,47 +326,45 @@ class MainActivity : Activity() {
     /** Draws the two rockers: POT and LAMP, each MANUAL / OFF / AUTO, with the live position lit. */
     private fun updateSwitches(st: org.json.JSONObject?, reachable: Boolean) {
         switchPanel.removeAllViews()
-        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(text("SWITCHES", 12f, Color.parseColor("#BDBDC4"), bold = true).apply { letterSpacing = 0.2f }, weight())
+        switchPanel.alpha = if (reachable) 1f else 0.6f
+        val lampOn = reachable && st?.optBoolean("lamp_on") == true
         val note = when {
-            !store.hasBase() -> "base not set up"
-            !reachable -> "base not reachable"
-            st?.optBoolean("lamp_on") == true -> "💡 lamp on"
-            else -> "live"
+            !store.hasBase() -> " · no base"
+            !reachable -> " · offline"
+            else -> ""
         }
-        head.addView(text(note, 12f, if (reachable) Color.parseColor("#8FE3A8") else Color.parseColor("#9A9AA2")))
-        switchPanel.addView(head)
-
-        val row = LinearLayout(this).apply { setPadding(0, dp(6), 0, 0) }
-        row.addView(rocker("POT", if (reachable) st?.optString("pot_switch") else null), weight())
-        row.addView(space(dp(12)))
-        row.addView(rocker("LAMP", if (reachable) st?.optString("lamp_switch") else null), weight())
+        val row = LinearLayout(this)
+        row.addView(rocker("POT$note", if (reachable) st?.optString("pot_switch") else null), weight())
+        row.addView(space(dp(10)))
+        row.addView(rocker(if (lampOn) "LAMP 💡" else "LAMP", if (reachable) st?.optString("lamp_switch") else null), weight())
         switchPanel.addView(row)
     }
 
     private fun rocker(name: String, state: String?): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(text(name, 13f, Color.parseColor("#EDE6D8"), bold = true).apply { gravity = Gravity.CENTER_HORIZONTAL },
-            LinearLayout.LayoutParams(-1, -2))
+        col.addView(text(name, 12f, Color.parseColor("#EDE6D8"), bold = true).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; maxLines = 1
+        }, LinearLayout.LayoutParams(-1, -2))
         val plate = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(Color.parseColor("#101012"), 8)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(3), dp(3), dp(3), dp(3))
         }
-        for (pos in listOf("MANUAL", "OFF", "AUTO")) {
+        for ((pos, label) in listOf("MANUAL" to "MAN", "OFF" to "OFF", "AUTO" to "AUTO")) {
             val lit = state == pos
             val colour = when (pos) { "MANUAL" -> Color.parseColor("#E8A866"); "AUTO" -> Color.parseColor("#3D8B5A"); else -> Color.parseColor("#9C9486") }
             plate.addView(TextView(this).apply {
-                text = pos
+                text = label
                 textSize = 11f
+                maxLines = 1
                 gravity = Gravity.CENTER
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(if (lit) Color.WHITE else Color.parseColor("#6E6E76"))
                 background = if (lit) rounded(colour, 6) else null
-                setPadding(0, dp(8), 0, dp(8))
+                setPadding(0, dp(5), 0, dp(5))
             }, weight())
         }
-        col.addView(plate, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        col.addView(plate, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
         return col
     }
 
@@ -769,14 +768,14 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         background = rounded(card, 14)
         setPadding(dp(14), dp(10), dp(14), dp(10))
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
     }
 
     private fun bigButton(label: String, color: Int, onClick: () -> Unit) = Button(this).apply {
         text = label; textSize = 19f; setTextColor(Color.WHITE); isAllCaps = false
         typeface = Typeface.DEFAULT_BOLD
         background = rounded(color, 12)
-        minHeight = dp(54); minimumHeight = dp(54)
+        minHeight = dp(48); minimumHeight = dp(48)
         setOnClickListener { onClick() }
     }
 
@@ -784,7 +783,7 @@ class MainActivity : Activity() {
         text = label; textSize = 15f; setTextColor(cream); isAllCaps = false
         maxLines = 1
         background = rounded(teak, 10)
-        minHeight = dp(42); minimumHeight = dp(42)
+        minHeight = dp(38); minimumHeight = dp(38)
         minWidth = 0; minimumWidth = 0
         setPadding(dp(6), 0, dp(6), 0)
         setOnClickListener { onClick() }
