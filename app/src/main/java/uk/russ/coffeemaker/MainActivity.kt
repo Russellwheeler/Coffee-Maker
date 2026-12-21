@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var dailyTitle: TextView
     private lateinit var addButton: Button
     private lateinit var morningRow: LinearLayout
+    private val autoRefresh = Runnable { refreshStatus() }
     private val ui = Handler(Looper.getMainLooper())
 
     private val bg = Color.parseColor("#2B1D14")
@@ -70,6 +71,11 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         if (!store.isSetUp()) showSettings()
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(autoRefresh)
+        super.onPause()
     }
 
     override fun onResume() {
@@ -415,6 +421,8 @@ class MainActivity : Activity() {
             ui.post {
                 statusText.text = result.first
                 showOn(result.first.endsWith("ON"))
+                ui.removeCallbacks(autoRefresh)
+                if (result.first.endsWith("ON") && !isFinishing) ui.postDelayed(autoRefresh, 5000)
                 if (result.first == "Pot: ?") statusText.text = "Can't reach the plug"
                 detailText.text = result.second
             }

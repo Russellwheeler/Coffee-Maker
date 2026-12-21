@@ -65,21 +65,25 @@ class Tapo:
         self._call("set_auto_off_config", {"enable": bool(enabled), "delay_min": int(minutes)})
 
     def power(self):
-        """Current power in watts, or None if the plug can't measure it (P100/P105)."""
-        try:
-            r = self._call("get_energy_usage", {})
-            if "current_power" in r:
-                return r["current_power"] / 1000      # milliwatts
-        except TapoError as e:
-            if "refused" not in str(e):
+        """Current power in watts, or None if the plug can't measure it (P100/P105).
+        Newer P110 firmware gives the live figure in get_emeter_data; get_energy_usage's
+        current_power can read 0 there, so that one is only the last resort."""
+        def try_call(method):
+            try:
+                return self._call(method, {})
+            except TapoError as e:
+                if "refused" in str(e):
+                    return None
                 raise
-        try:
-            r = self._call("get_current_power", {})
-            if "current_power" in r:
-                return float(r["current_power"])      # watts
-        except TapoError as e:
-            if "refused" not in str(e):
-                raise
+        r = try_call("get_emeter_data")
+        if r and "power_mw" in r:
+            return r["power_mw"] / 1000
+        r = try_call("get_current_power")
+        if r and "current_power" in r:
+            return float(r["current_power"])
+        r = try_call("get_energy_usage")
+        if r and "current_power" in r:
+            return r["current_power"] / 1000
         return None
 
     def brew(self, minutes):

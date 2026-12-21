@@ -45,20 +45,20 @@ class Tapo(private val ip: String, email: String, password: String) {
         call("set_auto_off_config", JSONObject().put("enable", enabled).put("delay_min", minutes))
     }
 
-    /** Current power in watts, or null if the plug can't measure it (P100/P105). */
+    /**
+     * Current power in watts, or null if the plug can't measure it (P100/P105).
+     * Newer P110 firmware gives the live figure in get_emeter_data; get_energy_usage's
+     * current_power can read 0 there, so that one is only the last resort.
+     */
     fun powerWatts(): Double? {
-        try {
-            val r = call("get_energy_usage", JSONObject())
-            if (r.has("current_power")) return r.getDouble("current_power") / 1000.0   // milliwatts
+        fun tryCall(method: String): JSONObject? = try {
+            call(method, JSONObject())
         } catch (e: TapoException) {
-            if (e.message?.contains("refused") != true) throw e
+            if (e.message?.contains("refused") == true) null else throw e
         }
-        try {
-            val r = call("get_current_power", JSONObject())
-            if (r.has("current_power")) return r.getDouble("current_power")            // watts
-        } catch (e: TapoException) {
-            if (e.message?.contains("refused") != true) throw e
-        }
+        tryCall("get_emeter_data")?.let { if (it.has("power_mw")) return it.getDouble("power_mw") / 1000.0 }
+        tryCall("get_current_power")?.let { if (it.has("current_power")) return it.getDouble("current_power") }
+        tryCall("get_energy_usage")?.let { if (it.has("current_power")) return it.getDouble("current_power") / 1000.0 }
         return null
     }
 
