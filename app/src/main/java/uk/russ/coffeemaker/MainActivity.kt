@@ -20,6 +20,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -38,6 +42,10 @@ class MainActivity : Activity() {
     private lateinit var runButton: Button
     private lateinit var warnBox: LinearLayout
     private lateinit var lastText: TextView
+    private lateinit var headerIcon: ImageView
+    private lateinit var statusCard: LinearLayout
+    private lateinit var subtitle: TextView
+    private var pulse: ObjectAnimator? = null
     private val ui = Handler(Looper.getMainLooper())
 
     private val bg = Color.parseColor("#2B1D14")
@@ -51,7 +59,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
-        window.statusBarColor = bg
+        window.statusBarColor = Color.parseColor("#4A2E1D")
         setContentView(buildUi())
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -73,17 +81,34 @@ class MainActivity : Activity() {
     private fun buildUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bg)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#4A2E1D"), Color.parseColor("#2B1D14"), Color.parseColor("#1A100A"))
+            )
             setPadding(dp(14), dp(10), dp(14), dp(12))
         }
 
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(text("Coffee Maker", 24f, cream, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(smallButton("⚙ Setup") { showSettings() })
+        headerIcon = ImageView(this).apply {
+            setImageResource(R.drawable.coffee_icon)
+            elevation = dp(6).toFloat()
+        }
+        header.addView(headerIcon, LinearLayout.LayoutParams(dp(72), dp(72)).apply { rightMargin = dp(12) })
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(text("Coffee Maker", 26f, cream, bold = true).apply {
+            setShadowLayer(8f, 0f, 2f, Color.parseColor("#80000000"))
+        })
+        subtitle = text("Russell Hobbs · since the '70s", 13f, Color.parseColor("#E8A866")).apply {
+            typeface = Typeface.create("serif", Typeface.ITALIC)
+        }
+        titles.addView(subtitle)
+        header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(smallButton("⚙") { showSettings() }.apply { textSize = 22f })
         root.addView(header)
 
         // Status card – tap the status to refresh
         val status = cardBox()
+        statusCard = status
         val st = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         statusText = text("Pot: …", 20f, cream, bold = true)
         st.addView(statusText, weight())
@@ -247,7 +272,8 @@ class MainActivity : Activity() {
             }
             ui.post {
                 statusText.text = result.first
-                statusText.setTextColor(if (result.first.endsWith("ON")) Color.parseColor("#8FE3A8") else cream)
+                showOn(result.first.endsWith("ON"))
+                if (result.first == "Pot: ?") statusText.text = "Can't reach the plug"
                 detailText.text = result.second
             }
         }.start()
@@ -372,6 +398,35 @@ class MainActivity : Activity() {
             }
         }
         dlg.show()
+    }
+
+    /** Lights the status panel up and makes the icon gently "breathe" while the pot is on. */
+    private fun showOn(on: Boolean) {
+        statusText.text = if (on) "Brewing ☕" else "Pot is off"
+        statusText.setTextColor(if (on) Color.WHITE else cream)
+        detailText.setTextColor(if (on) Color.parseColor("#FFF1DC") else muted)
+        statusCard.background = if (on) {
+            GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#C8692E"), Color.parseColor("#8A3A1A"))
+            ).apply { cornerRadius = dp(14).toFloat(); setStroke(dp(2), Color.parseColor("#F6D9A8")) }
+        } else rounded(card, 14)
+        if (on && pulse == null) {
+            pulse = ObjectAnimator.ofPropertyValuesHolder(
+                headerIcon,
+                PropertyValuesHolder.ofFloat("scaleX", 1f, 1.08f),
+                PropertyValuesHolder.ofFloat("scaleY", 1f, 1.08f),
+                PropertyValuesHolder.ofFloat("rotation", -3f, 3f)
+            ).apply {
+                duration = 900
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                start()
+            }
+        } else if (!on) {
+            pulse?.cancel(); pulse = null
+            headerIcon.scaleX = 1f; headerIcon.scaleY = 1f; headerIcon.rotation = 0f
+        }
     }
 
     // ---------------- little view helpers ----------------
